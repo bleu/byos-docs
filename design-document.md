@@ -244,9 +244,7 @@ As defense in depth, BYOS authors the approvals itself: exact `sellAmount`, rout
 
 Native ETH follows the same rule. The instance performs any required WETH wrap or unwrap internally, within the single settlement, and any ETH balance remaining afterwards is swept back or the settlement reverts.
 
-**Deployment finality is an admission prerequisite.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Before accepting a proposal, BYOS requires non-empty code at its Trampoline address in finalized chain state (`eth_getCode` with block tag `finalized`). The computed CREATE2 address alone is not proof of deployment. A missing deployment returns `400 ProposalRejected` with reason `TrampolineNotFinalized`; the sub-solver must deploy and wait for finality before retrying. Only positive finalized-code observations may be cached, scoped to the chain and factory. RPC errors or lack of support for the finalized tag must not bypass this gate. Current effective collateral is checked separately; finalized deployment does not establish current collateral.
-
-**Settlement also ensures deployment before funding.** Every selected proposal prepends `TrampolineFactory.ensureDeployed(subSolver)` before the sell-token transfer and `execute`. This closes the check-to-execution gap: if deployment disappears, the same settlement transaction recreates the instance or reverts atomically. Otherwise a low-level call to an empty address can succeed without running the route or its delivery floor, leaving sell tokens at the counterfactual address while the user is paid from settlement buffers. The factory and settlement deployment are trusted infrastructure prerequisites. Simulation includes the same factory call so its gas is priced into the bid; route simulation still uses current state. A rare redeployment may exceed the submitted gas limit, in which case the transaction reverts without moving user funds.
+**Deployment happens at escrow-deposit time, paid by the sub-solver.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Before accepting a proposal, BYOS resolves the instance address and requires non-empty code there in finalized chain state (`eth_getCode` with block tag `finalized`). `addressOf` only computes a CREATE2 address; calling it at a finalized block does not establish deployment. The resolved address is cached only after this check succeeds. A missing deployment returns `400 ProposalRejected` with reason `TrampolineNotFinalized`; the sub-solver must deploy and wait for finality before retrying. RPC errors or lack of support for the finalized tag must not bypass the check. Route simulation and effective collateral checks still use current state. Settlements assume the finalized instance exists and add no on-chain existence guard.
 
 Per-instance isolation earns its keep on three things a shared trampoline cannot offer: it confines any un-sweepable residual to its originating sub-solver, it permits safe approval reuse for gas, and it gives on-chain attribution ([`#attribution`](#attribution)).
 
@@ -740,13 +738,12 @@ Because BYOS returns one proposal per order, there is no fallback if the selecte
 
 ### Settlement crafting
 
-Each selected proposal becomes exactly three intra-settlement interactions:
+Each selected proposal becomes exactly two intra-settlement interactions:
 
-1. `trampolineFactory.ensureDeployed(subSolver)` — BYOS-authored. Ensures the instance exists in the execution state before any trade capital is sent to it.
-2. `sellToken.transfer(trampoline, sellAmount)` — BYOS-authored. Pushes trade capital from `GPv2Settlement` into the instance. The Trampoline cannot reach settlement funds itself, so this is mandatory.
-3. `trampoline.execute(proposal, interactions, signature)` — runs the signed route inside the sandbox. Everything inside that call is contract behaviour ([`#trampoline`](#trampoline)). Both trade token addresses are signed proposal fields (bound into the EIP-712 struct hash), preventing a signature from being reused with an unrelated token pair.
+1. `sellToken.transfer(trampoline, sellAmount)` — BYOS-authored. Pushes trade capital from `GPv2Settlement` into the instance. The Trampoline cannot reach settlement funds itself, so this is mandatory.
+2. `trampoline.execute(proposal, interactions, signature)` — runs the signed route inside the sandbox. Everything inside that call is contract behaviour ([`#trampoline`](#trampoline)). Both trade token addresses are signed proposal fields (bound into the EIP-712 struct hash), preventing a signature from being reused with an unrelated token pair.
 
-The engine computes the CREATE2 address from the recovered sub-solver address and ABI-encodes all three calls. That is keccak256 and ABI encoding — pure local computation, no RPC on the hot path.
+The engine computes the CREATE2 address from the recovered sub-solver address and ABI-encodes both calls. That is keccak256 and ABI encoding — pure local computation, no RPC on the hot path.
 
 The driver's `SolutionMerging` is set to **`Forbidden`**, because the driver merges blindly by token pair with no sub-solver awareness and would otherwise silently break the one-sub-solver-per-settlement rule.
 
@@ -759,7 +756,7 @@ The driver's `SolutionMerging` is set to **`Forbidden`**, because the driver mer
 | `trades` | exactly one fulfillment |
 | `trades[0].fee` | the gas cut, in sell-token atoms — never absent |
 | `trades[0].executed_amount` | sell order: `order.sellAmount - fee`. Buy order: `order.buyAmount` |
-| `interactions` | the three custom entries above, not internalized |
+| `interactions` | the two custom entries above, not internalized |
 | `pre_interactions`, `post_interactions`, `wrappers` | empty; the driver appends the order's own hooks |
 | `gas` | simulated gas plus the 30k buffer — the same number the cut is priced from |
 | `flashloans` | omitted; the driver copies hints for fulfilled orders into the final transaction |
