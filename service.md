@@ -151,3 +151,20 @@ prices are separate from auction evidence; legacy unsnapshotted events use
 `MIN_COLLATERAL`. Retention preserves unresolved penalty evidence. Buffer clearing
 charges the full net debt only above `MIN_COLLATERAL / 5`; negative credits never
 increase collateral available for gas or Track A penalties.
+
+
+### Trampoline deployment finality
+
+Proposal validation requires the sub-solver's Trampoline to have non-empty code at
+`finalized` before settlement simulation. RPC providers must support
+`eth_getCode(address, "finalized")`; missing support or an RPC error never falls
+back to `latest`. A deployment that has not finalized returns `ProposalRejected`
+with reason `TrampolineNotFinalized`. The client must retry after finality.
+Successful finalized deployment checks may be cached per chain, factory, and
+instance. Effective collateral checks continue against current state.
+
+The simulation and driver solution both prepend the existing factory's
+`ensureDeployed(subSolver)` before funding and executing the Trampoline. This
+adds the normal existence-check gas to simulation and makes an absent deployment
+recover or revert atomically at execution time. `/solve` performs no additional
+RPC reads.
