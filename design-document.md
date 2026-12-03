@@ -746,7 +746,7 @@ Each selected proposal becomes exactly three intra-settlement interactions:
 2. `sellToken.transfer(trampoline, sellAmount)` — BYOS-authored. Pushes trade capital from `GPv2Settlement` into the instance. The Trampoline cannot reach settlement funds itself, so this is mandatory.
 3. `trampoline.execute(proposal, interactions, signature)` — runs the signed route inside the sandbox. Everything inside that call is contract behaviour ([`#trampoline`](#trampoline)). Both trade token addresses are signed proposal fields (bound into the EIP-712 struct hash), preventing a signature from being reused with an unrelated token pair.
 
-The engine computes the CREATE2 address from the recovered sub-solver address and ABI-encodes both calls. That is keccak256 and ABI encoding — pure local computation, no RPC on the hot path.
+The engine computes the CREATE2 address from the recovered sub-solver address and ABI-encodes all three calls. That is keccak256 and ABI encoding — pure local computation, no RPC on the hot path.
 
 The driver's `SolutionMerging` is set to **`Forbidden`**, because the driver merges blindly by token pair with no sub-solver awareness and would otherwise silently break the one-sub-solver-per-settlement rule.
 

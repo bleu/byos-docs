@@ -152,7 +152,6 @@ prices are separate from auction evidence; legacy unsnapshotted events use
 charges the full net debt only above `MIN_COLLATERAL / 5`; negative credits never
 increase collateral available for gas or Track A penalties.
 
-
 ### Trampoline deployment finality
 
 Proposal validation requires the sub-solver's Trampoline to have non-empty code at
