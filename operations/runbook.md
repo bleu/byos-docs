@@ -89,7 +89,7 @@ Use these log lines to debug specific workers.
 
 | Message | Level | What it means |
 |---------|-------|---------------|
-| `"revert debit landed"` | info | Penalty transaction confirmed on-chain. Fields: `id`, `subSolver`, `amount`, `tx`. |
+| `"revert debit landed"` | info | Penalty transaction confirmed on-chain. Fields: `id`, `subSolver`, `amount` (collected), `requestedAmount`, `shortfall`, `tx`. |
 | `"settlement cost lookup failed"` | warn | Could not calculate the cost of a settlement. The worker will retry. |
 | `"keeps failing; giving up"` | error | A penalty operation exhausted all retries. The debit was not submitted. |
 
@@ -127,9 +127,9 @@ Failed notification jobs retry up to 5 times with exponential backoff. If a noti
 | New sub-solver connected | First proposal from a sub-solver address | Sub-solver address |
 | Proposal settled | Settlement transaction confirmed | Sub-solver, order UID, transaction hash |
 | Settlement reverted | Settlement transaction reverted on-chain | Sub-solver, order UID, transaction hash, Tenderly link |
-| Sub-solver penalized | Escrow debited for a revert | Sub-solver, order UID, amount, penalty transaction hash |
-| Sub-solver non-settlement debited | Escrow debited for abandoning a won auction | Sub-solver, order UID, amount, penalty transaction hash |
-| BYOS buffer debited | Internal buffer cleared | Sub-solver, amount, entries cleared, transaction hash |
+| Sub-solver penalized | Escrow debited for a revert | Sub-solver, order UID, collected amount, requested amount, shortfall absorbed by BYOS, penalty transaction hash |
+| Sub-solver non-settlement debited | Escrow debited for abandoning a won auction | Sub-solver, order UID, collected amount, requested amount, shortfall absorbed by BYOS, penalty transaction hash |
+| BYOS buffer debited | Buffer batch closed after full or partial collection | Sub-solver, collected amount, requested amount, shortfall absorbed by BYOS, entries cleared, transaction hash |
 
 ### Redis persistence and the "new sub-solver" notification
 
@@ -159,3 +159,24 @@ Check these items regularly to detect operational issues before they affect sub-
 | Operator wallet balance | Block explorer for the `ESCROW_OPERATOR` address | Sufficient to cover gas for several penalty transactions | Send native tokens to the operator address |
 | Slack alerts active | Slack channel | Periodic `settled` and `settleFailed` alerts during auction activity | Silence here means the service is not winning auctions or not receiving `/notify` callbacks from the driver |
 | Error-level log lines | Service logs | None | Investigate the specific worker named in the log |
+
+## Debit collection accounting
+
+Migration `0018_debit_collections` adds nullable `collected_amount` and `shortfall`
+columns to `debit_operations`. Existing `amount` values remain the requested
+liability. Historical rows keep both new columns null because no receipt evidence
+has been imported; do not interpret null as zero or backfill full collection.
+Signed transaction bytes, source keys, retry state, and frozen penalty amounts are
+preserved. Existing audit payloads remain unchanged.
+
+New operations record receipt-derived collection and loss before completion. A
+successful capped debit is complete even when `shortfall > 0`; do not resume it
+or collect the difference from a later top-up. Buffer clearing closes the batch
+and records the loss, rather than leaving a debt behind. Zero-balance failures
+retain their existing retry/reconciliation handling.
+
+The dashboard's debit shortfall total sums recorded shortfalls across revert,
+non-settlement, and buffer debits for the selected period and sub-solver. Older
+payloads have no shortfall evidence and contribute no recorded shortfall; their
+absence does not prove full collection. Historical queued notifications continue
+to render without the added fields.

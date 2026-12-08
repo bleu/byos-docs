@@ -32,11 +32,11 @@ Use [Staging deployments](../reference/deployments) for endpoints, contract addr
 
 You compute routes. BYOS bids them into CoW's auction under its own bonded solver seat. BYOS submits the settlement and takes the consequences from the protocol.
 
-When a settlement that carries your route fails on-chain, BYOS debits the cost from your escrow balance. **BYOS debits this amount without prior approval.** Read the terms in [`#penalties`](../design-document#penalties).
+When a settlement that carries your route fails on-chain, BYOS debits the cost from your escrow balance. **BYOS debits this amount without prior approval.** If collateral is insufficient, the Escrow collects the remaining balance and emits the actual collection and shortfall. BYOS absorbs the difference without tracking debt or charging that shortfall against a later deposit. An empty balance remains ineligible for new proposals. Read the terms in [`#penalties`](../design-document#penalties).
 
 **The floor and the bid.** The contract reverts if settlement receives less than `minBuyAmount`. BYOS scores and prices the proposal with `min(simulationBuyAmount, quoteBuyAmount)`, then applies the gas cut. A higher quote cannot increase the bid above simulated output.
 
-**Loose slippage (sell orders only).** Set `minBuyAmount < quoteBuyAmount` only if you accept the delivery gap. BYOS records `quoteBuyAmount − delivered`, converted to native token, in your buffer ledger. Over-delivery creates a credit that offsets future shortfalls but is never paid out. BYOS debits the full outstanding balance above `MIN_COLLATERAL / 5`. Monitor `GET /buffer-balance`; its current `threshold` field reports `MIN_COLLATERAL`, so divide it by five for the clearing threshold. Buy orders require equal min and quote amounts.
+**Loose slippage (sell orders only).** Set `minBuyAmount < quoteBuyAmount` only if you accept the delivery gap. BYOS records `quoteBuyAmount − delivered`, converted to native token, in your buffer ledger. Over-delivery creates a credit that offsets future shortfalls but is never paid out. BYOS requests the full outstanding balance above `MIN_COLLATERAL / 5`. If collateral cannot cover it, the buffer batch closes after partial collection and BYOS absorbs the shortfall without carrying debt into later deposits. Monitor `GET /buffer-balance`; its current `threshold` field reports `MIN_COLLATERAL`, so divide it by five for the clearing threshold. Buy orders require equal min and quote amounts.
 
 **Provider slippage.** Fynd and Binance use the provider's guaranteed minimum for both signed buy amounts. Their swap slippage settings do not create a min/quote gap. Their default provider tolerance is 50 bps, or 5 bps for configured correlated assets.
 

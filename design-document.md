@@ -306,6 +306,8 @@ All-or-nothing eliminates balance fragmentation and the withdraw-after-known-rev
 | Mint | allowed | n/a | allowed | n/a | blocked |
 | Burn | no restriction | no restriction | n/a | no restriction | n/a |
 
+`debit(S, amount, reason)` collects the smaller of the request and `balanceOf(S)`. It burns the collected tokens and adds the equivalent native-token amount to `accumulatedDebits`. `Debited(S, collected, shortfall, reason)` reports the actual collection and the uncollected portion. The contract guarantees `collected + shortfall == amount`; the service trusts this invariant. A zero balance reverts with `Escrow_InsufficientBalance`, including for a zero-amount request. A zero-amount request against a funded balance remains allowed.
+
 Burns carry no `_update` restriction because the calling function enforces its own access control: `debit` must work during a pause and against frozen addresses so the operator can act during an incident, while `executeWithdrawal` independently checks not-frozen, not-paused, and cooldown-elapsed.
 
 The incident response flow is: pause, trace tainted addresses through `Transfer` event history, freeze each identified address, unpause so legitimate sub-solvers resume, then debit the frozen addresses at leisure. The pause window should be minutes. Deposits stay open throughout.
@@ -823,7 +825,7 @@ Track A and Track B penalties for the same settlement **stack**. There is no cre
 
 **Minimum escrow balance** is a flat floor; the separate cumulative collateral gate covers simulated gas and penalty exposure as described below.
 
-**On shortfall**, BYOS drains the remaining balance and absorbs the difference. The sub-solver is suspended (zero collateral means ineligible). There is no permanent ban and no debt tracking.
+**On shortfall**, BYOS drains the remaining balance and absorbs the difference. The sub-solver is suspended (zero collateral means ineligible). There is no permanent ban and no debt tracking. The service records the requested amount, actual collection, and shortfall from the confirmed debit receipt. A successful partial collection completes that chargeable event; the shortfall is a BYOS loss and is not charged again after a collateral top-up.
 
 Deployments adopt this collateral policy through an announced service and database migration. Announce the parameters before accepting proposals. Keep historical charges unchanged. Later policy changes also require an announced migration. The escrow contract remains immutable.
 
@@ -896,7 +898,7 @@ When a proposal uses loose slippage (`minBuyAmount < quoteBuyAmount`) and the se
 
 The `delta` value is read from the `Executed` event emitted by the Trampoline in the settlement transaction receipt. The buy-token-to-native-token conversion uses the auction's reference price — the same price basis CoW uses to evaluate BYOS's solution quality. The buy token's reference price is frozen at `/solve` selection and retained in `proposals_log` for the penalty job.
 
-**Buffer accounting is ledger-based with threshold clearing.** Individual entries are not debited immediately. Instead, each entry is recorded in a `buffer_entries` table with its signed native-token amount. The outstanding balance for a sub-solver is the sum of all uncleared entries — positive entries (shortfalls) and negative entries (over-deliveries) naturally offset each other. When the outstanding balance exceeds `MIN_COLLATERAL / 5`, BYOS debits the full balance from escrow in a single transaction and marks all entries as cleared.
+**Buffer accounting is ledger-based with threshold clearing.** Individual entries are not debited immediately. Instead, each entry is recorded in a `buffer_entries` table with its signed native-token amount. The outstanding balance for a sub-solver is the sum of all uncleared entries — positive entries (shortfalls) and negative entries (over-deliveries) naturally offset each other. When the outstanding balance exceeds `MIN_COLLATERAL / 5`, BYOS requests the full outstanding balance from escrow in a single transaction and marks the exact batch of entries as cleared after confirmed collection. If collateral is insufficient, the batch still closes: the receipt records the actual collection and BYOS absorbs the shortfall. The uncollected portion is not retained as sub-solver debt or charged against later deposits.
 
 The threshold prevents gas-inefficient micro-debits on small shortfalls and gives over-deliveries a chance to offset shortfalls within the same clearing cycle. A sub-solver that consistently over-delivers accumulates credits that reduce or eliminate future buffer debits. Over-delivery credits offset future shortfalls but are never paid out — they exist solely to avoid penalizing a sub-solver whose net delivery is on target.
 

@@ -64,7 +64,7 @@ A compromised operator can grief (debit falsely, freeze, pause) but cannot steal
 
 | Function | What it does |
 |---|---|
-| `debit(address subSolver, uint256 amount, bytes32 reason)` | Burns tokens, accumulates to `accumulatedDebits`. Works on frozen addresses and during pause. Reverts if `amount > balanceOf`. |
+| `debit(address subSolver, uint256 amount, bytes32 reason)` | Burns the smaller of the requested `amount` and `balanceOf`, adding only the collected amount to `accumulatedDebits`. Works on frozen addresses and during pause. Reverts if `balanceOf` is zero, including a zero-amount request; zero-amount requests against funded balances remain allowed. |
 | `freeze(address subSolver)` | Blocks `executeWithdrawal` and transfers for this address. No-op if already frozen. |
 | `unfreeze(address subSolver)` | Restores withdrawal and transfer ability. No-op if not frozen. |
 | `pause()` | Global emergency brake: blocks all transfers and `executeWithdrawal`. Deposits, debits, and withdrawal requests stay open. |
@@ -95,7 +95,7 @@ A compromised operator can grief (debit falsely, freeze, pause) but cannot steal
 | Event | When |
 |---|---|
 | `Deposited(address subSolver, uint256 amount)` | Sub-solver's balance increased. |
-| `Debited(address subSolver, uint256 amount, bytes32 reason)` | Operator penalized a sub-solver. `reason` = tx hash (Track A), claim id (Track B), or `keccak256(subSolver)` (buffer clearing). |
+| `Debited(address subSolver, uint256 amount, uint256 shortfall, bytes32 reason)` | Operator debited a sub-solver. `amount` is actual collection; `shortfall` is the uncollected portion of this request. The contract guarantees their sum equals the requested amount. `reason` = tx hash (Track A), claim id (Track B), or `keccak256(subSolver)` (buffer clearing). |
 | `Withdrawn(address subSolver, uint256 amount)` | Sub-solver withdrew after cooldown. |
 | `Frozen(address subSolver)` | Address frozen (Track B investigation). |
 | `Unfrozen(address subSolver)` | Address unfrozen. |
