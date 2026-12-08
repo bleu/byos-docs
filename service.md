@@ -151,3 +151,17 @@ prices are separate from auction evidence; legacy unsnapshotted events use
 `MIN_COLLATERAL`. Retention preserves unresolved penalty evidence. Buffer clearing
 charges the full net debt only above `MIN_COLLATERAL / 5`; negative credits never
 increase collateral available for gas or Track A penalties.
+
+## Signed execution gas budget
+
+Every new proposal carries signed `gasLimit`. Preserve it through ingestion,
+candidate selection, execute encoding and permanent history. Store it as TEXT in
+both proposal tables; historical rows remain NULL. Never execute a historical
+signature against the new generation. API responses expose NULL for those rows.
+
+Decode `Executed(orderUidHash, delta, floor, ceiling, gasLimit, gasUsed)` for new
+generations. Match emitter and signed terms, including the limit, when reading
+receipts. Historical receipt processing retains the original event ABI and factory
+configuration. The event measurement is separate from existing simulated
+full-settlement `gasUsed`, which continues to drive scoring, gas cuts and collateral.
+See [the budget definition](design-document#signed-execution-gas-budget).

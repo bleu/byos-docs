@@ -61,3 +61,10 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 - **`c_l`** — the deployment penalty cap for a proposal, calculated from its native sell value and collateral ratio, bounded by `MIN_COLLATERAL`, and frozen at auction attribution. A revert debit is `gas + c_l`; a non-settlement debit is 10% of `c_l`. See [collateral gates](design-document#collateral-gates-and-deployment-penalty-cap).
 
 - **Residue** — a retired category for trade-token leftovers. Until 2026-07-22, route output above the signed floor and unconsumed sell tokens stranded in the Trampoline instance and were reclaimable by the sub-solver. `execute` now sweeps both trade tokens to `GPv2Settlement`, so that value is BYOS-owned settlement slippage. The Trampoline still has `claimToken`/`claimTokens` for non-trade-token strays (intermediate-token dust, mistaken transfers, airdrops). See [the design document](design-document#residue).
+
+## Execution gas budget
+
+**gasLimit** — the sub-solver-signed maximum measured gas consumed inside the
+Trampoline `execute` body, through its output-floor check. **Executed.gasUsed** is
+that pre-refund measurement. Neither is the simulated full-settlement gas used by
+the service for scoring and gas cuts. See [signed execution gas budget](design-document#signed-execution-gas-budget).

@@ -154,10 +154,13 @@ Only callable when all gates pass:
 Then:
 1. Records `GPv2Settlement`'s current buy-token balance.
 2. Executes each interaction as `call(gas, target, value, calldata)`.
-3. Sweeps full remaining balance of both trade tokens back to `GPv2Settlement`.
+3. Leaves residue on the instance for the sub-solver to claim.
 4. Asserts the settlement's buy-token balance grew by at least `minBuyAmount`. Reverts if not.
+5. Reverts if measured execute-body gas exceeds signed `gasLimit`; all effects and nonce consumption roll back.
 
-Emits `Executed(orderUidHash, delta, floor, ceiling)` where `floor` = `minBuyAmount` and `ceiling` = `quoteBuyAmount`.
+Emits `Executed(orderUidHash, delta, floor, ceiling, gasLimit, gasUsed)` where `floor` = `minBuyAmount` and `ceiling` = `quoteBuyAmount`.
+
+Gas measurement includes the body through the floor check, before refunds, and excludes the final check/event and surrounding settlement. See [signed execution gas budget](design-document#signed-execution-gas-budget) for exact boundaries and migration.
 
 #### Residue claim
 
@@ -166,7 +169,7 @@ Emits `Executed(orderUidHash, delta, floor, ceiling)` where `floor` = `minBuyAmo
 | `claimToken(address token, address recipient)` | Sub-solver only. Transfers full balance of `token` to `recipient`. Use `BUY_ETH_ADDRESS` for native ETH. |
 | `claimTokens(address[] tokens, address recipient)` | Batch claim. |
 
-These exist for intermediate-token dust and stray transfers. Trade tokens are swept by `execute` and never strand.
+These recover unconsumed trade tokens, intermediate-token dust and stray transfers.
 
 #### Views
 
@@ -182,7 +185,7 @@ These exist for intermediate-token dust and stray transfers. Trade tokens are sw
 
 | Event | When |
 |---|---|
-| `Executed(bytes32 orderUidHash, uint256 delta, uint256 floor, uint256 ceiling)` | Route executed. `delta` = actual buy-token balance growth; `floor` = signed `minBuyAmount`; `ceiling` = signed `quoteBuyAmount`. |
+| `Executed(bytes32 orderUidHash, uint256 delta, uint256 floor, uint256 ceiling, uint256 gasLimit, uint256 gasUsed)` | Route executed. `delta` = actual buy-token balance growth; `floor` = signed `minBuyAmount`; `ceiling` = signed `quoteBuyAmount`. |
 | `ResidueClaimed(address token, uint256 amount, address recipient)` | Sub-solver claimed residue. |
 
 ### Errors
@@ -273,3 +276,5 @@ No proxy, no upgrade key. A v2 is a new deployment. The factory redeployment inv
 ### Single-order solutions
 
 One proposal commits to one order, and one settlement carries one proposal. Under the fair combinatorial auction (CIP-67), coincidence of wants is small and netting surplus rarely exists. Sub-solvers are DEXes and routing APIs that want to quote and sign one order at a time.
+
+`Trampoline_GasLimitExceeded(uint256 gasUsed, uint256 gasLimit)` rejects execution over the signed budget. It is a post-execution check; out-of-gas may occur before it.

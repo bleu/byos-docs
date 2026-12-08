@@ -98,6 +98,23 @@ Use the auction's token addresses in your proposal. For a native buy, quote the 
 
 Do not add the order's own pre/post hooks to your route. BYOS includes them in simulation; the driver includes them at settlement. Orders with `flashloanHint` use BYOS's flash-loan router. Reject general Atomic Bundle orders with `wrappers`, and orders with non-ERC20 balance sources or destinations; BYOS rejects them as `UnsupportedOrder`.
 
+### Execution gas budget
+
+Include a positive `gasLimit` decimal string in every proposal and sign it as the
+last `ProposalData` field, after `nonce`. Simulate the complete `execute` call,
+read `Executed.gasUsed` and add headroom. The shared reference client uses measured
+usage plus 20% and 30,000 gas after discovery with a provisional 5,000,000-gas
+budget. Re-sign the final amounts and budget together; BYOS cannot alter them.
+
+This limit covers the measured execute body, including signature verification and
+nonce storage. It does not include the surrounding settlement or represent a fee
+cap. Over-budget execution reverts and rolls back the nonce. A gas-limit check
+cannot always run if the transaction runs out of gas first. See the
+[measurement definition](../design-document#signed-execution-gas-budget).
+
+Upgrade your domain's factory address for the new contract generation and submit
+fresh signatures. Old signed proposals cannot be converted by adding a field.
+
 ### Headroom
 
 Leave headroom above the user's limit price. BYOS takes a [gas cut](../design-document#gas) from the trade. The CoW driver applies protocol and partner fees on top. If a route quotes exactly at the limit, BYOS skips it because the solution is not feasible.
@@ -117,7 +134,7 @@ Recover remaining tokens with `claimToken`. The signature commits to both calls.
 
 Use `byosDomain` and `signProposal` from `packages/common`, or implement the [proposal schema](../design-document#proposal-schema). The domain uses your chain ID and TrampolineFactory address. Update both when the deployment changes. Verify hashes against the deployment contract's test vectors.
 
-Sign all nine `ProposalData` fields: `orderUidHash`, `sellToken`, `buyToken`, `sellAmount`, `minBuyAmount`, `quoteBuyAmount`, `interactionsHash`, `validUntil`, and `nonce`. `interactionsHash` commits to the exact route. Use a new nonce for each new proposal, and keep `validUntil` within the deployment limit.
+Sign all ten `ProposalData` fields: `orderUidHash`, `sellToken`, `buyToken`, `sellAmount`, `minBuyAmount`, `quoteBuyAmount`, `interactionsHash`, `validUntil`, `nonce`, and `gasLimit`. `interactionsHash` commits to the exact route. Use a new nonce for each new proposal, and keep `validUntil` within the deployment limit.
 
 ## 7. Submit and poll
 

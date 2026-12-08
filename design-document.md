@@ -370,6 +370,7 @@ struct ProposalData {
     bytes32 interactionsHash;  // keccak256(abi.encode(interactions)) — the route
     uint256 validUntil;        // expiry timestamp
     uint256 nonce;             // unique salt for signature uniqueness
+    uint256 gasLimit;          // maximum measured execute-body gas, in gas units
 }
 ```
 
@@ -381,6 +382,46 @@ Eip712Domain {
     verifyingContract: <trampoline_factory_address>
 }
 ```
+
+### Signed execution gas budget
+
+`gasLimit` is a required positive uint256, serialized as a decimal string in the
+proposal API. It is appended after `nonce` in both `ProposalData` and the Solidity
+`Proposal` tuple. The sub-solver signs this value; BYOS must execute it unchanged.
+
+Trampoline snapshots `gasleft()` as the first statement in the `execute` body and
+again after the output-floor check. The difference is gross execution gas before
+transaction-level refunds. It includes access control, EOA or EIP-1271 signature
+verification, nonce consumption, balance reads and all route interactions. It
+excludes dispatch and ABI decoding before the body, the final gas-limit comparison,
+`Executed` emission, return overhead and settlement work outside `execute`.
+
+Execution reverts with `Trampoline_GasLimitExceeded(gasUsed, gasLimit)` when the
+measured value exceeds the signed ceiling; equality passes. The revert rolls back
+all route effects and nonce consumption. `Executed` includes both the signed limit
+and this same measured value. No event survives a reverted settlement.
+
+This is a success condition, not a hard gas-forwarding cap. A route can spend more
+than its budget before the comparison, and out-of-gas can prevent the custom error.
+It does not prove that BYOS supplied sufficient transaction gas, cap transaction
+costs or change Track A debit policy.
+
+The service continues using simulated full-settlement gas for scoring, gas-cut
+sizing and collateral admission, and receipt gas for actual transaction costs.
+These quantities must not be replaced by the signed ceiling or event measurement.
+Sub-solvers should simulate and add headroom for state and warm/cold-access changes;
+a provider's route estimate may cover a different scope. The reference shared
+pipeline uses a 5,000,000-gas provisional discovery budget, then signs measured
+usage plus 20% and 30,000 gas. Simpler reference clients use an explicit
+1,000,000-gas budget. Neither is an operator-adjustable signed value.
+
+Changing the tuple, type hash and event signature is a breaking contract generation.
+Existing immutable instances cannot adopt it. Rollout requires a new Escrow/factory/
+Trampoline generation and fresh proposal signatures; the factory address separates
+EIP-712 domains even if the domain version remains `0.1`. Preserve historical
+proposals with an absent gas limit and decode their original four-field event;
+never fabricate or backfill a signed limit for them. Drain old submissions and
+retain their generation configuration for receipt reconciliation before cutover.
 
 **Amounts are raw pre-fee quotes.** `sellAmount` is the route's consumption; the fee wedge the user pays on top stays in the settlement and is never forwarded. `minBuyAmount` is the on-chain floor, enforced by the balance-delta check ([`#order-flow`](#order-flow)). `quoteBuyAmount` is the clearing-price commitment — the amount BYOS uses for scoring, gas-cut sizing, and settlement encoding. When both are equal, the behavior is a fixed-amount proposal. When `minBuyAmount` is lower, the sub-solver opts into loose slippage on sell orders ([`#order-flow`](#order-flow)). Disputes compare on-chain outcomes against the signed amounts after applying the driver's deterministic fee shift ([`#gas`](#gas)).
 
@@ -639,7 +680,7 @@ Because the order is real, the user has genuinely approved the vault relayer and
 
 The simulation does not model three calldata words: the encoder fixes the executed amount at the full order amount and the clearing prices at the raw proposal amounts, while the real transaction subtracts the gas cut and substitutes the driver's own per-trade prices, then applies protocol fees. The gas is the same — same tokens, same interactions, same trade, same storage touched — and the divergence is one-directional, since the real transaction pays the user less than the simulated one, never more. A proposal that simulates successfully therefore cannot fail the settlement's limit check because of the cut.
 
-**simulationBuyAmount and the effective clearing price.** `eth_simulateV1` returns the logs emitted during simulation. The Trampoline emits `Executed(_orderUidHash, _delta, _floor, _ceiling)` where `_delta` is the actual buy-token amount the route delivered to the settlement. This value is stored as `simulationBuyAmount` on the proposal. At `/solve` time, the effective clearing price is:
+**simulationBuyAmount and the effective clearing price.** `eth_simulateV1` returns the logs emitted during simulation. The Trampoline emits `Executed(_orderUidHash, _delta, _floor, _ceiling, _gasLimit, _gasUsed)` where `_delta` is the actual buy-token amount the route delivered to the settlement. This value is stored as `simulationBuyAmount` on the proposal. At `/solve` time, the effective clearing price is:
 
 ```
 effectiveBuyAmount = min(simulationBuyAmount, quoteBuyAmount)
