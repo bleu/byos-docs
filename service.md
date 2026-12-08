@@ -72,6 +72,8 @@ Processes Track A debits and post-settlement buffer accounting:
 4. After a Track A debit succeeds, set `proposals_log.penalty_tx_hash`. Keep the proposal status unchanged.
 5. Retry up to 10 times on transient failures, then park for operator investigation.
 
+Read the confirmed `Debited` event and calculate the shortfall as `requested amount - collected amount`. A partial or zero collection is a successful debit transaction. Do not retry the original amount because of a shortfall. To recover a penalty shortfall, BYOS can trace completed `Transfer` events and debit recipients for at most the lesser of the remaining shortfall and the collateral traced to each recipient. Use the amount collected from each debit to reduce the remaining shortfall. BYOS covers any amount it cannot collect.
+
 ## Proposal lifecycle
 
 | State | Location | Cancellable? |

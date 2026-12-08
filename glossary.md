@@ -34,7 +34,7 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 
 - **Escrow** — a per-chain, native-token ERC20 contract holding sub-solver collateral keyed by sub-solver address. Tokens are minted 1:1 with deposited ETH and burned on withdrawal or debit; `balanceOf` is the single source of truth. The collateral at risk is the *only* sub-solver capital BYOS ever touches — trade capital flows atomically through `GPv2Settlement` into the Trampoline and back. See [the design document](design-document#escrow).
 
-- **Owner** — the secure wallet (multisig or Safe) that owns the Escrow. Receives debited funds, sets the operator, grants and revokes submitters, configures the cooldown. Ownership transfer is two-step.
+- **Owner** — the secure wallet (multisig or Safe) that owns the Escrow. Receives debited funds, sets the operator, grants and revokes submitters, and configures the withdrawal and transfer cooldowns. Ownership transfer is two-step.
 
 - **Operator** — an EOA held by the BYOS service for automated operations: debit, freeze, unfreeze, pause, unpause. Cannot withdraw funds or change configuration. A compromised operator can grief but not steal.
 
@@ -42,9 +42,11 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 
 - **Cooldown** — the waiting period between requesting and executing an escrow withdrawal. Withdrawal is all-or-nothing: requesting drops effective balance to zero immediately, so a sub-solver is offline for new proposals for the duration.
 
-- **Pause** — an operator-triggered global emergency brake blocking all ERC20 transfers and withdrawal executions. Deposits, debits, withdrawal requests and cancellations, and debit sweeps stay operational. The first response to detected malicious transfer activity; should be short-lived, minutes rather than hours.
+- **Transfer cooldown** — the waiting period between requesting a [collateral transfer](design-document#collateral-transfers) and when the named recipient can accept it. During the wait, the operator can still debit the sender's collateral.
 
-- **Freeze** — the operator blocking withdrawal execution and ERC20 transfers, in both directions, for one sub-solver address while a Track B investigation is open. Does not affect effective balance. Deposits to a frozen address are allowed.
+- **Pause** — an operator-triggered global emergency brake that blocks transfer requests, transfer acceptance, and withdrawal execution. Deposits, debits, withdrawal requests, request cancellations, and debit sweeps stay operational. The first response to detected malicious transfer activity; should be short-lived, minutes rather than hours.
+
+- **Freeze** — the operator blocking withdrawal execution and transfer requests and acceptance for one sub-solver address while a Track B investigation is open. Does not affect effective balance. Deposits to a frozen address are allowed.
 
 - **Debit (Track A)** — routine, provable recovery of `gas + c_l` from escrow when a winning settlement carrying a proposal reverts on-chain, misses its deadline, or is abandoned after winning. See [the design document](design-document#track-a).
 
