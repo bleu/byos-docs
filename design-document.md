@@ -244,7 +244,7 @@ As defense in depth, BYOS authors the approvals itself: exact `sellAmount`, rout
 
 Native ETH follows the same rule. The instance performs any required WETH wrap or unwrap internally, within the single settlement, and any ETH balance remaining afterwards is swept back or the settlement reverts.
 
-**Deployment happens at escrow-deposit time, paid by the sub-solver.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Settlements assume the instance exists; there is no on-chain existence guard in the hot path. Since the API is collateral-gated, no escrow deposit means no valid proposal, so a valid proposal implies a deployed trampoline. The only residual is a reorg of the deposit transaction, handled as an infra failure ([`#track-a`](#track-a)).
+**Deployment happens at escrow-deposit time, paid by the sub-solver.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Before accepting a proposal, BYOS resolves the instance address and requires non-empty code there in finalized chain state (`eth_getCode` with block tag `finalized`). `addressOf` only computes a CREATE2 address; calling it at a finalized block does not establish deployment. The resolved address is cached only after this check succeeds. A missing deployment returns `400 ProposalRejected` with reason `TrampolineNotFinalized`; the sub-solver must deploy and wait for finality before retrying. RPC errors or lack of support for the finalized tag must not bypass the check. Route simulation and effective collateral checks still use current state. Settlements assume the finalized instance exists and add no on-chain existence guard.
 
 Per-instance isolation earns its keep on three things a shared trampoline cannot offer: it confines any un-sweepable residual to its originating sub-solver, it permits safe approval reuse for gas, and it gives on-chain attribution ([`#attribution`](#attribution)).
 
@@ -543,6 +543,7 @@ Every reason a proposal stops competing, grouped by when it happens:
 | Proposed slippage outrange | Gap between `minBuyAmount` and `quoteBuyAmount` exceeds the configured bps or native-token cap (sell orders only) |
 | Unprofitable | Score (`surplus - gas`) is zero or negative on first simulation |
 | Simulation failed | The full settlement simulation reverted — terminal |
+| `TrampolineNotFinalized` | The instance is absent from finalized chain state; deploy and retry after finality |
 | Simulation missing Executed event | Simulation succeeded but the Trampoline did not emit an `Executed` event — terminal |
 
 **At auction close**
@@ -814,8 +815,8 @@ CoW's own framework has four enforcement layers ([`reference/cow-solver-slashing
 | Scenario | Track | Amount | Timing | Dispute | Arbiter |
 |---|---|---|---|---|---|
 | Settlement reverts on-chain | A | `gas + c_l` | immediate debit | 72h | BYOS |
-| Settlement misses block deadline | A | `gas + c_l` | immediate debit | 72h | BYOS |
-| Won auction, BYOS chose not to settle | A (non-settlement) | 10% of `c_l` | immediate debit | 72h | BYOS |
+| Settlement misses block deadline without a mined settlement | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | immediate debit | 72h | BYOS |
+| Confirmed abandonment after submission started | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | immediate debit | 72h | BYOS |
 | EBBO / unfair pricing | B | CoW certificate amount | freeze on receipt | 36h | CoW core team |
 | Catch-all malicious behavior | B | CoW-determined amount | freeze on receipt | 36h | CoW core team |
 
@@ -866,7 +867,7 @@ after simulation, so a rejection still consumes simulation work.
 Store each solution's cap with its auction attribution before returning the bid.
 Revert and non-settlement charges use this frozen cap. Later prices and auctions
 do not change the charge. Keep validation prices separate from auction evidence.
-Use the absolute cap for legacy rows without a cap snapshot. Retain unresolved
+Revert handling uses the absolute cap for legacy rows without a cap snapshot. Non-settlement attempts missing a cap or valid auction gas-price snapshot require reconciliation. Retain unresolved
 penalty evidence, including signed debits that await recovery.
 
 ### Track A
@@ -876,13 +877,17 @@ Routine, fast, provable.
 | Stage | Actor | What happens | Timing |
 |---|---|---|---|
 | Trigger | chain | settlement reverts, misses its deadline, or BYOS abandons it after winning | T₀ |
-| Debit | BYOS | operator calls `debit(S, amount, reason)` for `gas + c_l`, or `0.1 × c_l` for non-settlement | T₀ + seconds |
-| Dispute | sub-solver | 72h window on narrow grounds: wrong attribution, the transaction did not revert, the amount exceeds `gas + c_l` | 72h |
+| Debit | BYOS | operator calls `debit(S, amount, reason)` for `gas + c_l`, or `c_l + 25,000 × auctionGasPrice` for non-settlement | T₀ + seconds |
+| Dispute | sub-solver | 72h window on narrow grounds: wrong attribution, missing required failure evidence, or an amount exceeding the applicable formula | 72h |
 | Resolution | BYOS | reviews and decides, unilaterally | after the window |
 
-Track A is BYOS-unilateral because for reverts and deadline misses everything is on-chain verifiable: the receipt, the gas cost, and the Trampoline CREATE2 address that identifies the sub-solver.
+Track A is BYOS-unilateral. For mined reverts, the inputs are on-chain verifiable: the receipt, the gas cost, and the Trampoline CREATE2 address that identifies the sub-solver.
 
-**Non-settlement requires matching driver evidence.** Retain `settlementStarted` and a `cancelled`, `expired`, or `fail` notification for the same auction and solution. Charge 10% of the frozen `c_l` once. See [penalty eligibility and corrections](#states). This evidence depends on BYOS's internal records, an accepted trust assumption.
+**Non-settlement requires matching driver evidence.** Retain `settlementStarted` and a `cancelled`, `expired`, or `fail` notification for the same auction and solution. Charge the frozen `c_l` plus the cancellation gas allowance once. See [penalty eligibility and corrections](#states). This evidence depends on BYOS's internal records, an accepted trust assumption.
+
+**Cancellation gas allowance.** Non-settlement debits add `25,000 × auctionGasPrice` to the frozen per-proposal `c_l`. `auctionGasPrice` is the bid's auction `effectiveGasPrice`, in native-token wei per gas. Freeze that price, the cap, the amount, and the policy version when the settlement attempt is first recorded. Missing or malformed financial snapshots require reconciliation; later auctions or retry-time prices cannot replace them. A zero gas price is valid and contributes no gas allowance.
+
+The fixed allowance approximates the driver's cancellation self-transfer cost. It does not reimburse an observed receipt and does not require proof that a cancellation transaction mined. The driver may use a different replacement gas price. Timeouts, competitive losses, and missing start evidence do not authorize a debit. Success or revert evidence supersedes an unsigned abandonment charge; conflicts with signed or landed debits require reconciliation.
 
 **Infra failures are excluded.** A settlement that reverts because of BYOS's own orchestration — a trampoline missing after a deposit-transaction reorg, for instance — is BYOS's cost. The engine must distinguish "sub-solver route reverted" from "BYOS orchestration failed" before debiting.
 
