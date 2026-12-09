@@ -18,7 +18,7 @@ These anchors are the interface between this document and every ADR that cites i
 | [`#escrow`](#escrow) | Collateral ledger as a whole |
 | [`#escrow-roles`](#escrow-roles) | Owner, operator, submitter |
 | [`#withdrawal-and-freeze`](#withdrawal-and-freeze) | Cooldown, all-or-nothing exit, freeze, pause |
-| [`#collateral-transfers`](#collateral-transfers) | Transfer delay, recipient acceptance, and penalty exposure |
+| [`#collateral-transfers`](#collateral-transfers) | Transfer cooldown, execution, and recipient exposure |
 | [`#proposal-schema`](#proposal-schema) | The EIP-712 signed struct and domain |
 | [`#proposal-api`](#proposal-api) | HTTP surface, authentication, rate limiting |
 | [`#proposal-lifecycle`](#proposal-lifecycle) | State machine, simulation, retention |
@@ -50,7 +50,7 @@ What is specified here versus what exists today. `n/a` means the section does no
 | [`#penalties`](#penalties) | partial | partial | partial |
 | [`#residue`](#residue) | implemented | n/a | n/a |
 
-The Escrow interface below is the target for rollout. The services must support the `Debited` event's requested and collected amounts before rollout. Track B operations (freeze, unfreeze) are manual in v1.
+The Escrow interface below is the target for rollout. Before rollout, the services must read the amount collected and the shortfall from the `Debited` event. Track B operations (freeze, unfreeze) are manual in v1.
 
 ## Overview
 
@@ -273,7 +273,7 @@ Anyone may deposit for a sub-solver with no pending withdrawal. The sub-solver w
 
 **Authorization is blanket, not per-proposal.** Depositing grants BYOS standing debit authority up to the sub-solver's balance. On-chain EIP-712 verification per debit was rejected: it adds gas and complexity for marginal benefit, since the operator is already a trusted role and sub-solvers have an off-chain relationship with BYOS.
 
-`debit` burns the lesser of the requested amount and the account's current Escrow token balance. It can collect zero without reverting for insufficient balance. `Debited` records the requested amount, the collected amount, and the reason. Only the collected amount increases `accumulatedDebits`. The operator can debit an account during a pause, a freeze, or a pending withdrawal.
+`debit` burns the lesser of the requested amount and the account's current Escrow token balance. It can collect zero without reverting for insufficient balance. Escrow emits one `Debited(subSolver, amount, shortfall, reason)` event per successful debit. `amount` is what Escrow collected. `shortfall` is the unpaid amount. Their sum is the requested amount. Only `amount` increases `accumulatedDebits`. The operator can debit an account during a pause, a freeze, or a pending withdrawal.
 
 The contract is a **dumb ledger**. It enforces bounds — who may debit, cooldown, pause, freeze, transfer restrictions — but never the correctness of a debit's reason. Reserve calculations, proposal eligibility, and transfer-chain debit caps live in the service.
 
@@ -299,23 +299,25 @@ Withdrawal is **all-or-nothing with a cooldown**:
 
 All-or-nothing eliminates balance fragmentation and the withdraw-after-known-revert race. A sub-solver reducing its position does a full cycle.
 
-**Freeze** is per-address, operator-controlled, and blocks withdrawal execution and ERC20 transfers in both directions while a Track B investigation is open. It does not affect effective balance — reserve logic is a service concern. Deposits to a frozen address are allowed, so collateral can be topped up during an investigation. A pending withdrawal request survives a freeze: after unfreeze the sub-solver can execute immediately, with the cooldown already served. There is no on-chain freeze timeout or dispute mechanism; the Owner can replace an unresponsive operator.
+**Freeze** is per-address and operator-controlled. It blocks withdrawal execution and blocks transfer requests and execution if either account is frozen. It does not affect effective balance — reserve logic is a service concern. Deposits to a frozen address are allowed, so collateral can be topped up during an investigation. A pending withdrawal request survives a freeze: after unfreeze the sub-solver can execute immediately, with the cooldown already served. There is no on-chain freeze timeout or dispute mechanism; the Owner can replace an unresponsive operator.
 
-**Pause** is global and operator-triggered. It blocks transfer requests, transfer acceptance, and withdrawal execution. Deposits, debit collection, and request cancellations stay available during a pause.
+**Pause** is global and operator-triggered. It blocks transfer requests, transfer execution, and withdrawal execution. Deposits, debit collection, and request cancellations stay available during a pause.
 
 The incident response flow is: pause, trace tainted addresses through `Transfer` event history, freeze each identified address, unpause so legitimate sub-solvers resume, then debit the frozen addresses at leisure. The pause window should be minutes. Deposits stay open throughout.
 
 **Reserve and FX policy is off-chain.** There is no on-chain reserve multiplier. For Track B, the service converts the claim amount to a native-token equivalent via CoW's quote API, the operator debits that amount, and the service tracks a 5× reserve off-chain against pending claims, reducing the sub-solver's service-level effective balance. That buffer covers token appreciation over an investigation window of up to three months; beyond 5×, BYOS absorbs the tail. The multiplier is a service parameter, tunable without a contract change.
 
-There are **no on-chain dispute mechanisms** — no per-debit caps, no freeze timeouts, no challenge windows. Disputes are handled off-chain ([`#penalties`](#penalties)).
+Escrow has no on-chain dispute mechanism, freeze timeout, or challenge window. It limits collection to the account's balance. The BYOS service applies penalty caps and handles disputes ([`#penalties`](#penalties)).
 
 ### Collateral transfers
 
-Transfers let sub-solvers rotate keys without withdrawing and redepositing collateral. The transfer cooldown is separate from the withdrawal cooldown. A sender can have one pending transfer. A request leaves both token balances unchanged but sets the sender's effective balance to zero, so the sender cannot submit new proposals. The operator can still debit the sender. Only the named recipient can accept the request after the transfer cooldown. Direct ERC20 `transfer` and `transferFrom` calls revert.
+Transfers let sub-solvers rotate keys without withdrawing and redepositing collateral. The transfer cooldown is separate from the withdrawal cooldown. A sender can have one pending transfer. The recipient cannot be the sender or the zero address, and the amount must be greater than zero. A request leaves both token balances unchanged but sets the sender's effective balance to zero. The sender cannot submit new proposals, but the operator can still debit the sender.
 
-At request and acceptance, the Escrow must be unpaused, both accounts must be unfrozen, and neither account can have a pending withdrawal. If the sender's balance falls below the requested amount, the request stays open but cannot complete. The sender can cancel the request or add collateral. On acceptance, the Escrow deploys the recipient's Trampoline if necessary.
+After the transfer cooldown, anyone can call `executeTransfer(sender, id)` with the ID of the sender's current request. The request fixes the recipient and amount. The recipient does not need to send a transaction. On execution, Escrow clears the request, moves the full amount, and deploys the recipient's Trampoline if necessary. ERC-20 `transfer`, `transferFrom`, and `approve` revert.
 
-A recipient can lose collateral for penalties the sender incurred before the transfer. BYOS policy caps that exposure at the amount of collateral traced to the recipient. The Escrow does not trace transfers, assign liability, or enforce that cap. Escrow tokens represent collateral and have transfer restrictions.
+At request and execution, Escrow must be unpaused, both accounts must be unfrozen, and neither account can have a pending withdrawal. The sender's balance must cover the full amount. If the balance drops below that amount, the request stays open but cannot execute. The sender can cancel the request or add collateral.
+
+A recipient can lose collateral for penalties the sender incurred before the transfer. For each recipient, the BYOS service must cap recovery at the lesser of the remaining shortfall and the collateral traced to that recipient. Escrow does not trace collateral or enforce this cap.
 
 ### Escrow interface
 
@@ -341,10 +343,10 @@ function requestWithdrawal() external;
 function executeWithdrawal() external;
 function cancelWithdrawal() external;
 function requestTransfer(address recipient, uint256 amount) external returns (uint256 id);
-function acceptTransfer(address sender, uint256 id) external;
 function cancelTransfer(uint256 id) external;
 
 // Anyone
+function executeTransfer(address sender, uint256 id) external;
 function deposit(address subSolver) external payable;   // also ensures the Trampoline exists
 function withdrawDebits() external;                     // always pays the Owner
 
@@ -827,7 +829,7 @@ Track A and Track B penalties for the same settlement **stack**. There is no cre
 
 **Minimum escrow balance** is a flat floor; the separate cumulative collateral gate covers simulated gas and penalty exposure as described below.
 
-**On shortfall**, BYOS collects the available balance and subtracts the amount collected from the requested penalty. It can recover the shortfall from [recipients of transferred collateral](#collateral-transfers). BYOS covers any amount it cannot collect. A sub-solver with zero collateral is ineligible. There is no permanent ban or debt tracking.
+**On shortfall**, BYOS reads the unpaid amount from the `Debited` event. It can recover that amount from [recipients of transferred collateral](#collateral-transfers), subject to the recipient cap. BYOS covers any amount it cannot collect. A sub-solver with zero collateral is ineligible. There is no permanent ban or debt tracking.
 
 Deployments adopt this collateral policy through an announced service and database migration. Announce the parameters before accepting proposals. Keep historical charges unchanged. Later policy changes also require an announced migration. The escrow contract remains immutable.
 
@@ -932,7 +934,7 @@ Track B stays out of the proposal state machine: a ruling months later is an acc
 
 The 36h sub-solver window is tight, and sub-solvers without responsive operations may struggle. It is what remains after BYOS reserves the other 36h of its own 72h CoW window to process and relay.
 
-**Track B has an unrecoverable gap.** If the sub-solver has withdrawn, or the escrow is smaller than the claim, BYOS absorbs the difference.
+If the sub-solver has withdrawn or their collateral does not cover the claim, BYOS covers any amount it cannot recover under the [recipient cap](#collateral-transfers).
 
 ### Attribution
 

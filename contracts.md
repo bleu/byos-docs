@@ -50,6 +50,7 @@ A compromised operator can grief (debit falsely, freeze, pause) but cannot steal
 | Function | What it does |
 |---|---|
 | `deposit(address subSolver) payable` | Mints tokens 1:1 with ETH. Deploys the Trampoline if this is the first deposit for that address. Reverts if `msg.value == 0` or the receiver has a pending withdrawal. |
+| `executeTransfer(address sender, uint256 id)` | Anyone can execute a pending request after the transfer cooldown. The request fixes the recipient and amount. Escrow deploys the recipient's Trampoline if necessary. The recipient does not need to send a transaction. |
 | `withdrawDebits()` | Sweeps `accumulatedDebits` to `defaultAdmin()`. Callable by anyone (keeper-friendly). Reverts if admin renounced or nothing to sweep. |
 
 #### Sub-solver
@@ -60,7 +61,6 @@ A compromised operator can grief (debit falsely, freeze, pause) but cannot steal
 | `executeWithdrawal()` | After cooldown: burns tokens, sends ETH. Reverts if frozen, paused, cooldown not elapsed, or no balance. |
 | `cancelWithdrawal()` | Aborts the request, restores `effectiveBalance`. Callable regardless of freeze/pause state. |
 | `requestTransfer(address recipient, uint256 amount)` | Starts the transfer cooldown and returns a request ID. A sender can have one pending request. Balances stay unchanged and the sender's `effectiveBalance` drops to zero. |
-| `acceptTransfer(address sender, uint256 id)` | The named recipient calls this after the cooldown to move the requested amount and deploy their Trampoline if necessary. |
 | `cancelTransfer(uint256 id)` | The sender cancels the request without moving collateral, even during a pause or freeze. |
 
 #### Operator
@@ -101,7 +101,7 @@ A compromised operator can grief (debit falsely, freeze, pause) but cannot steal
 | Event | When |
 |---|---|
 | `Deposited(address subSolver, uint256 amount)` | Sub-solver's balance increased. |
-| `Debited(address subSolver, uint256 requested, uint256 collected, bytes32 reason)` | Reports the requested and collected amounts, even when the operator collects zero. `reason` = tx hash (Track A), claim id (Track B), or `keccak256(subSolver)` (buffer clearing). |
+| `Debited(address subSolver, uint256 amount, uint256 shortfall, bytes32 reason)` | Escrow emits one event per successful debit. `amount` is what Escrow collected and `shortfall` is what it could not collect. Their sum is the requested amount. `reason` = transaction hash (Track A revert), order UID hash (non-settlement), claim ID (Track B), or `keccak256(subSolver)` (buffer clearing). |
 | `Withdrawn(address subSolver, uint256 amount)` | Sub-solver withdrew after cooldown. |
 | `Frozen(address subSolver)` | Address frozen (Track B investigation). |
 | `Unfrozen(address subSolver)` | Address unfrozen. |
@@ -113,19 +113,19 @@ A compromised operator can grief (debit falsely, freeze, pause) but cannot steal
 | `TransferRequested(address sender, address recipient, uint256 id, uint256 amount)` | The sender requested a transfer. No tokens moved. |
 | `TransferCancelled(address sender, uint256 id)` | The outgoing request was canceled. |
 | `Paused(address account)` / `Unpaused(address account)` | Global pause toggled. |
-| `Transfer` / `Approval` | Standard ERC20 (inherited). |
+| `Transfer` | Standard ERC-20 event. Escrow emits it on mint, burn, and transfer execution. |
 
 ### Transfer restrictions
 
-The token is deliberately transfer-restricted — it represents escrowed collateral, not a tradeable asset.
-
-| Condition | Request or accept a transfer | Deposit | Execute withdrawal |
+| Condition | Request or execute a transfer | Deposit | Execute withdrawal |
 |---|---|---|---|
 | Escrow paused | blocked | allowed | blocked |
 | Either transfer party frozen | blocked | allowed | blocked for the frozen account |
 | Either transfer party has a pending withdrawal | blocked | blocked for the withdrawing account | allowed after withdrawal cooldown |
 
-Direct ERC20 `transfer` and `transferFrom` calls revert. Use the [key rotation steps](guides/sub-solver-integration#key-rotation) to move collateral between accounts.
+The sender must have enough collateral for the full amount at request and at execution. Execution requires the ID of the sender's current request.
+
+ERC-20 `transfer`, `transferFrom`, and `approve` calls revert. Use the [key rotation steps](guides/sub-solver-integration#key-rotation) to move collateral between accounts.
 
 ### How BYOS interacts with Escrow
 

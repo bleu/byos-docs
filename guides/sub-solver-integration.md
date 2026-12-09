@@ -34,7 +34,7 @@ You compute routes. BYOS bids them into CoW's auction under its own bonded solve
 
 When a settlement that carries your route fails on-chain, BYOS debits the cost from your escrow balance. **BYOS debits this amount without prior approval.** Read the terms in [`#penalties`](../design-document#penalties).
 
-**Transferred collateral carries penalty risk.** If you buy or otherwise receive Escrow tokens, BYOS can debit your balance for penalties the sender incurred before the transfer. BYOS policy limits your exposure to the amount of collateral BYOS traces to you. The Escrow does not enforce that limit. See [collateral transfers](../design-document#collateral-transfers).
+**Transferred collateral carries penalty risk.** If you receive Escrow tokens, BYOS can debit your balance for penalties the sender incurred before the transfer. The BYOS service must cap recovery at the lesser of the remaining shortfall and the collateral traced to you. Escrow does not enforce this cap. See [collateral transfers](../design-document#collateral-transfers).
 
 **The floor and the bid.** The contract reverts if settlement receives less than `minBuyAmount`. BYOS scores and prices the proposal with `min(simulationBuyAmount, quoteBuyAmount)`, then applies the gas cut. A higher quote cannot increase the bid above simulated output.
 
@@ -65,9 +65,9 @@ Withdrawal is not instant. It is all-or-nothing with a cooldown period. When you
 
 1. From the sending address, call `requestTransfer(newAddress, amount)`. Read the request ID from the `TransferRequested` event.
 2. Wait for the transfer cooldown. Read its duration with `transferCooldownPeriod()`.
-3. From the new address, call `acceptTransfer(sender, requestId)`. The Escrow deploys the new address's Trampoline if necessary.
+3. Call `executeTransfer(sender, id)` from any address. The request fixes the recipient and amount. The new address does not need to send a transaction. Escrow deploys its Trampoline if necessary.
 
-While the request is pending, the sender cannot submit new proposals. The collateral stays with the sender and BYOS can still debit it. If the sender's balance falls below the requested amount, the transfer cannot complete. Existing proposals stay tied to the sending address. See [collateral transfers](../design-document#collateral-transfers).
+While the request is pending, the sender cannot submit new proposals. The collateral stays with the sender and BYOS can still debit it. If the sender's balance falls below the requested amount, the transfer cannot execute. Existing proposals stay tied to the sending address. See [collateral transfers](../design-document#collateral-transfers) for all checks.
 
 ## 3. Find orders to route
 

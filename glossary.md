@@ -42,11 +42,11 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 
 - **Cooldown** — the waiting period between requesting and executing an escrow withdrawal. Withdrawal is all-or-nothing: requesting drops effective balance to zero immediately, so a sub-solver is offline for new proposals for the duration.
 
-- **Transfer cooldown** — the waiting period between requesting a [collateral transfer](design-document#collateral-transfers) and when the named recipient can accept it. During the wait, the operator can still debit the sender's collateral.
+- **Transfer cooldown** — the minimum wait between requesting a [collateral transfer](design-document#collateral-transfers) and calling `executeTransfer(sender, id)`. Anyone can execute the request after the cooldown. During the wait, the operator can still debit the sender's collateral.
 
-- **Pause** — an operator-triggered global emergency brake that blocks transfer requests, transfer acceptance, and withdrawal execution. Deposits, debits, withdrawal requests, request cancellations, and debit sweeps stay operational. The first response to detected malicious transfer activity; should be short-lived, minutes rather than hours.
+- **Pause** — an operator-triggered global stop that blocks transfer requests, transfer execution, and withdrawal execution. Deposits, debits, withdrawal requests, request cancellations, and debit sweeps stay available. The first response to detected malicious transfer activity; should last minutes, not hours.
 
-- **Freeze** — the operator blocking withdrawal execution and transfer requests and acceptance for one sub-solver address while a Track B investigation is open. Does not affect effective balance. Deposits to a frozen address are allowed.
+- **Freeze** — an operator action that blocks withdrawal execution for one sub-solver address while a Track B investigation is open. It also blocks transfer requests and execution if the address is the sender or recipient. Freeze does not affect effective balance. Deposits to a frozen address are allowed.
 
 - **Debit (Track A)** — routine, provable recovery of `gas + c_l` from escrow when a winning settlement carrying a proposal reverts on-chain, misses its deadline, or is abandoned after winning. See [the design document](design-document#track-a).
 
