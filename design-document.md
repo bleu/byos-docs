@@ -223,7 +223,7 @@ Where the fee wedge sits for each order kind, with worked numbers, is in [`refer
 
 ### Topology
 
-**One Trampoline instance per sub-solver address.** Instances live at a deterministic CREATE2 address keyed by the sub-solver address recovered from the proposal's EIP-712 signature. Counterfactual, no registry, no governance step: the address is computed, not tracked.
+**One Trampoline instance per sub-solver address.** Instances live at a deterministic CREATE2 address keyed by the proposal's declared and signature-verified sub-solver address. Counterfactual, no registry, no governance step: the address is computed, not tracked.
 
 A Trampoline is needed at all because in `GPv2Settlement.settle`, every interaction executes as a bare `call` from the settlement contract. `msg.sender` is `GPv2Settlement`, which holds all buffers and can be made to grant any approval; the only target it hard-blocks is the vault relayer. Permissionless sub-solver code must never run in that context. The Trampoline re-runs the interactions as itself, in a fund-less context.
 
@@ -377,8 +377,8 @@ struct ProposalData {
 Eip712Domain {
     name: "BYOS",
     version: "0.1",
-    chainId: <chain_id>,
-    verifyingContract: <trampoline_factory_address>
+    chainId: <factory_deployment_chain_id>,
+    verifyingContract: <trampoline_instance_address>
 }
 ```
 
@@ -386,13 +386,17 @@ Eip712Domain {
 
 **`interactionsHash` is required.** Without it, BYOS could substitute different interactions while presenting the same signed amounts, then blame the sub-solver for the resulting revert. The Trampoline verifies `keccak256(abi.encode(interactions)) == interactionsHash` before executing, so substituted interactions fail signature verification. This differs from CoW order signatures, which do not sign interactions, because the threat model is inverted: sub-solvers need protection against the operator, not against the execution path.
 
-**There is no `escrow_account` field.** The sub-solver address is the escrow key and the Trampoline CREATE2 salt. For EOA sub-solvers, it is recovered from the signature via `ecrecover`. For contract sub-solvers, it is the `subSolverAddress` field, verified on-chain via EIP-1271. One address is load-bearing three ways. Delegation — sign with key K, collateral from account E — would complicate the Escrow's dumb-ledger design and is a v2 concern. A sub-solver running multiple strategies deposits separately per address. Key rotation moves collateral by ERC20 transfer ([`#withdrawal-and-freeze`](#withdrawal-and-freeze)) and gets a new Trampoline instance.
+**There is no `escrow_account` field.** The sub-solver address is the escrow key and the Trampoline CREATE2 salt. Every proposal declares `subSolverAddress`, including EOA proposals, so the service can resolve its Trampoline before selecting the signing domain. ECDSA recovery must match that declared address, or its EIP-1271 contract must accept the instance-scoped digest. One address is load-bearing three ways. Delegation — sign with key K, collateral from account E — would complicate the Escrow's dumb-ledger design and is a v2 concern. A sub-solver running multiple strategies deposits separately per address. Key rotation moves collateral by ERC20 transfer ([`#withdrawal-and-freeze`](#withdrawal-and-freeze)) and gets a new Trampoline instance.
 
 **The nonce is a unique salt, enforced on-chain.** Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Any `uint256` is valid as long as it has not been consumed; there is no ordering rule. On-chain nonce enforcement provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce. Fill tracking alone would not prevent replay of `execute`, since a settlement need not include the order at all, so a third party could rerun a live proposal in a tradeless settlement. Third-party replay is additionally blocked by the submitter gate ([`#execution-authority`](#execution-authority)). Replay by BYOS's own submitter is prevented by the nonce check; `validUntil` further bounds the window.
 
 **The payload is raw interactions**, `Vec<{target, value, calldata}>` — arbitrary calls against any DEX or protocol, executed as-is. Structured routes would let BYOS author every call and forbid sub-solver approvals outright, but they would kill any-DEX generality and require BYOS to maintain a venue registry. Containment is the Trampoline's job, structurally. The sub-solver is fully responsible for the complete route, including required hooks and approvals; BYOS can accept or reject at gatekeeping, never patch.
 
-The **factory is a domain anchor**. Binding `verifyingContract` to the TrampolineFactory cleanly separates contract generations: v1 signatures do not verify against a v2 factory. A factory redeployment invalidates all outstanding signatures, so sub-solver clients must update their domain configuration.
+**Each Trampoline is a proposal-domain anchor.** `verifyingContract` is the executing instance, binding authorization to that instance even when an EOA and an EIP-1271 wallet accept signatures from the same underlying key. Nonce state remains local to each instance. The domain version identifies signing compatibility, not a BYOS software release; routine software releases do not require a version bump.
+
+**Domain discovery and frozen chain ID.** Each instance exposes ERC-5267 `eip712Domain()` and its matching hash through `DOMAIN_SEPARATOR()`. The factory exposes `eip712Domain()` with its own address but no `domainSeparator()` hash getter; that factory domain is used only for service-owned read and cancellation authentication. The factory freezes the chain ID at deployment and passes it to every instance, including instances deployed after a chain-ID change. Clients must use the returned frozen chain ID rather than substituting the current RPC chain ID. CREATE2 predictions and domain hashes remain stable across chain-ID changes. This intentionally does not prevent replay on fork branches that retain authorized submitters and unused nonces.
+
+**Deployment generations.** The contracts are immutable, so changing the domain requires a new Escrow/factory generation. The new factory yields new instance addresses and domains; old signatures cannot be used on the new instances. Deploying a replacement does not revoke signatures on the old instances: retiring a generation requires revoking every submitter on its Escrow, including auxiliary accounts. Update client configuration and discard old proposal signatures before rollout.
 
 ## Proposal API
 
@@ -407,11 +411,11 @@ The public HTTP surface by which sub-solvers submit signed proposals. Field-leve
 | `GET /buffer-balance` | The caller's outstanding buffer balance, clearing threshold, and per-proposal entries. |
 | `DELETE /proposal/{id}` | Cancellation by the original signer. |
 
-`POST` carries `sellToken` and `buyToken` because they are part of the EIP-712 signed struct. The service validates them against the orderbook order during proposal validation.
+`POST` requires `subSolverAddress` for both EOA and EIP-1271 signers. It also carries `sellToken` and `buyToken` because they are part of the EIP-712 signed struct. The service validates them against the orderbook order during proposal validation.
 
-**The verified signer is the identity.** There are no API keys, sessions, or accounts. For EOA sub-solvers, the address is recovered from the signature via `ecrecover`. For contract sub-solvers, the address is the `subSolverAddress` field, verified on-chain via `isValidSignature`. The address drives escrow lookups, rate-limit tiers, and Trampoline CREATE2. Callers are sub-solver servers over TLS, not browsers.
+**The verified signer is the identity.** There are no API keys, sessions, or accounts. The required `subSolverAddress` selects the instance via the configured factory's `addressOf`; it is not trusted until ECDSA recovery matches or EIP-1271 verifies the same instance-scoped digest. The address drives escrow lookups, rate-limit tiers, and Trampoline CREATE2. Callers are sub-solver servers over TLS, not browsers.
 
-**Every read is authenticated and owner-scoped.** GET endpoints require an EIP-712 signature in the `X-Signature` header, and the recovered signer scopes the response — competitors' proposals are invisible, and even "which addresses are competing on which order" does not leak. The signed message is a dedicated type owned by the service and never verified on-chain:
+**Every read is authenticated and owner-scoped.** GET endpoints require an EIP-712 signature in the `X-Signature` header, and the recovered signer scopes the response — competitors' proposals are invisible, and even "which addresses are competing on which order" does not leak. The signed message is a dedicated type owned by the service and never verified on-chain. Reads and HTTP cancellation use the factory domain from `factory.eip712Domain()`, with the frozen chain ID and factory address; proposal signatures use the instance domain:
 
 ```solidity
 struct ReadAuth {
@@ -423,7 +427,7 @@ It is a bearer signature: signed once, sent on every request, with no timestamp,
 
 **Non-owners get 404, not 403**, on both `GET /proposal/{id}` and `DELETE`. A 403 would be an existence oracle: anyone could probe ids and learn how many proposals are live. The ownership check runs before the liveness check, so `DELETE`'s 409 for an already-terminal proposal is only ever seen by the owner.
 
-**Cancellation is signed, by server-assigned id**, using another service-owned type in the same domain:
+**Cancellation is signed, by server-assigned id**, using another service-owned type in the same factory domain as reads:
 
 ```solidity
 struct CancelProposal {
@@ -433,9 +437,9 @@ struct CancelProposal {
 
 Proposals are immutable. Submit a new signed proposal with a new nonce to offer a different route. Candidates can coexist until selection; a new submission does not cancel an earlier one. Nonces prevent replay on-chain; the candidate store does not enforce API idempotency.
 
-**Ingestion is synchronous.** `POST /proposals` validates inline: parse, verify the signature, check the expiry window, then run the escrow check and settlement simulation. For EOA sub-solvers, signature verification is a pure `ecrecover` — no RPC. For contract sub-solvers (`subSolverAddress` present), the service tries `ecrecover` first; if that does not match, it calls `isValidSignature` on-chain. A `200` means the proposal passed and is a candidate. A `400 ProposalRejected` gives the typed reason in `description`. `400 NoActiveAuction` means the auction is unavailable. If it closes during validation, BYOS retains an `AuctionClosed` log entry.
+**Ingestion is synchronous.** `POST /proposals` validates inline: parse, verify the signature, check the expiry window, then run the escrow check and settlement simulation. The service first resolves `factory.addressOf(subSolverAddress)` and reads that instance's ERC-5267 domain. It then tries ECDSA recovery; if the recovered address does not match, it calls `isValidSignature` on the declared address with the same digest. Domain resolution uses RPC for both signer types; `/solve` remains free of signature-discovery RPC. A `200` means the proposal passed and is a candidate. A `400 ProposalRejected` gives the typed reason in `description`. `400 NoActiveAuction` means the auction is unavailable. If it closes during validation, BYOS retains an `AuctionClosed` log entry.
 
-**Rate limiting is two-layer and escrow-tiered.** A coarse per-IP limit sheds floods before any cryptography; a per-signer limit applies after `ecrecover`, scaled by escrow balance tier, and a signer known to be below the minimum escrow is rejected once a balance is known. That rejection applies to submission only: effective escrow balance reads as zero from the moment a sub-solver requests a withdrawal, so gating reads and cancellations too would leave a sub-solver winding down unable to cancel, or even see, the proposals it still has live. An address the service has not seen before is admitted at the lowest tier rather than rejected, since absence of a cached balance is not evidence of an empty one. The escrow balance behind the second layer is cached so the request path does no RPC. The two limits are operational tuning parameters; what this document fixes is the two-layer structure. Well-capitalized sub-solvers get higher throughput, which is consistent with the collateral-gated permission model.
+**Rate limiting is two-layer and escrow-tiered.** A coarse per-IP limit sheds floods before any cryptography; a per-signer limit applies after `ecrecover`, scaled by escrow balance tier, and a signer known to be below the minimum escrow is rejected once a balance is known. That rejection applies to submission only: effective escrow balance reads as zero from the moment a sub-solver requests a withdrawal, so gating reads and cancellations too would leave a sub-solver winding down unable to cancel, or even see, the proposals it still has live. An address the service has not seen before is admitted at the lowest tier rather than rejected, since absence of a cached balance is not evidence of an empty one. The escrow balance behind the second layer is cached so rate limiting itself performs no RPC. The two limits are operational tuning parameters; what this document fixes is the two-layer structure. Well-capitalized sub-solvers get higher throughput, which is consistent with the collateral-gated permission model.
 
 The reject-early pipeline, all on the request path:
 
@@ -742,7 +746,7 @@ Each selected proposal becomes exactly two intra-settlement interactions:
 1. `sellToken.transfer(trampoline, sellAmount)` — BYOS-authored. Pushes trade capital from `GPv2Settlement` into the instance. The Trampoline cannot reach settlement funds itself, so this is mandatory.
 2. `trampoline.execute(proposal, interactions, signature)` — runs the signed route inside the sandbox. Everything inside that call is contract behaviour ([`#trampoline`](#trampoline)). Both trade token addresses are signed proposal fields (bound into the EIP-712 struct hash), preventing a signature from being reused with an unrelated token pair.
 
-The engine computes the CREATE2 address from the recovered sub-solver address and ABI-encodes both calls. That is keccak256 and ABI encoding — pure local computation, no RPC on the hot path.
+The engine computes the CREATE2 address from the verified sub-solver address and ABI-encodes both calls. That is keccak256 and ABI encoding — pure local computation, no RPC on the hot path.
 
 The driver's `SolutionMerging` is set to **`Forbidden`**, because the driver merges blindly by token pair with no sub-solver awareness and would otherwise silently break the one-sub-solver-per-settlement rule.
 

@@ -115,11 +115,15 @@ Recover remaining tokens with `claimToken`. The signature commits to both calls.
 
 ## 6. Sign the proposal
 
-Use `byosDomain` and `signProposal` from `packages/common`, or implement the [proposal schema](../design-document#proposal-schema). The domain uses your chain ID and TrampolineFactory address. Update both when the deployment changes. Verify hashes against the deployment contract's test vectors.
+Resolve your Trampoline with `factory.addressOf(subSolverAddress)`, then retrieve its proposal-signing domain with ERC-5267 `eip712Domain()`. `readByosDomain` and `signProposal` from `packages/common` use these fields. The instance's `DOMAIN_SEPARATOR()` exposes the corresponding hash. `verifyingContract` must be your Trampoline address, not the factory address.
+
+The domain chain ID is frozen when the factory is deployed; do not replace it with the current RPC chain ID after a fork. `version` is the signing-domain version, not the BYOS application release. Verify hashes against the contract-provided test vectors.
 
 Sign all nine `ProposalData` fields: `orderUidHash`, `sellToken`, `buyToken`, `sellAmount`, `minBuyAmount`, `quoteBuyAmount`, `interactionsHash`, `validUntil`, and `nonce`. `interactionsHash` commits to the exact route. Use a new nonce for each new proposal, and keep `validUntil` within the deployment limit.
 
 ## 7. Submit and poll
+
+Include `subSolverAddress` in every proposal POST, whether you sign as an EOA or an EIP-1271 wallet. The service uses it to resolve your instance, then verifies your signature; declaring an address alone does not authenticate it.
 
 Use the public BYOS endpoint (default port 9585). See [OpenAPI](https://github.com/bleu/byos-service-ts/blob/main/apps/byos/openapi.yml) for JSON fields and error responses.
 
@@ -137,9 +141,9 @@ For proposal lists, use `?includeArchived=true` to query the permanent log inste
 
 ### Read authentication
 
-Sign `ReadAuth { version: 1 }` once with the proposal domain. Send it in `X-Signature` for authenticated reads. This signature grants read access only. A proposal owned by another address returns `404`.
+Read the factory's `eip712Domain()` and use that factory domain for API authentication. It has the same name, version, and frozen chain ID as the instance domain, but `verifyingContract` is the factory. The factory does not expose a domain hash. Sign `ReadAuth { version: 1 }` once with this factory domain. Send it in `X-Signature` for authenticated reads. This signature grants read access only. A proposal owned by another address returns `404`.
 
-For `DELETE`, sign `CancelProposal { proposalId }` with the same domain and send it in `X-Signature`. Use `signReadAuth` and `signCancellation` from `packages/common`.
+For `DELETE`, sign `CancelProposal { proposalId }` with the same factory domain and send it in `X-Signature`. Use `signReadAuth` and `signCancellation` from `packages/common`.
 
 ### Poll for status
 
@@ -215,7 +219,9 @@ Before you go live, make sure that:
 
 - [ ] You funded the Escrow above the minimum. A deposit also deploys your Trampoline.
 - [ ] You verified your EIP-712 hashes against the contract's test vectors (not your own derivation). The struct has nine fields.
-- [ ] Your domain configuration points to the correct chain and contracts generation.
+- [ ] Proposal signing uses your instance domain, API read/cancellation signing uses the factory domain, and both use the returned frozen chain ID.
+- [ ] Every proposal POST declares `subSolverAddress`, including EOA proposals.
+- [ ] On a generation migration, update contract addresses and re-sign proposals; old signatures remain executable on old instances until their submitters are revoked or their nonce/expiry makes them unusable.
 - [ ] Your `validUntil` value is within the ingestion cap.
 - [ ] Your route leaves headroom above the user's limit for the gas cut and the driver's fee shift.
 - [ ] For buy orders, `minBuyAmount == quoteBuyAmount == order.buyAmount`.

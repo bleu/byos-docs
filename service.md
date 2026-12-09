@@ -33,7 +33,7 @@ flowchart LR
 
 Before simulation, require `effectiveBalance >= MIN_COLLATERAL`. After simulation, check exposure against the available collateral. Admission is concurrent and can exceed escrow; see [collateral gates](design-document#collateral-gates-and-deployment-penalty-cap).
 
-For EOA sub-solvers the signature verification is a pure `ecrecover` — no RPC, no state. For contract sub-solvers (`subSolverAddress` present in the POST body) the service tries `ecrecover` first; if that does not match the declared address it falls back to one `eth_call` invoking `isValidSignature` on the contract. See [`#proposal-schema`](#proposal-schema).
+Every proposal declares `subSolverAddress`. The service resolves its instance through the configured factory and reads the instance's frozen ERC-5267 domain before verifying the signature. ECDSA recovery must match the declaration; otherwise the service calls EIP-1271 `isValidSignature` with the same instance-scoped digest. Reads and HTTP cancellations retain the factory domain. See [proposal schema](design-document#proposal-schema).
 
 ### Solving (internal)
 

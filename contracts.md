@@ -10,7 +10,7 @@ The authoritative Solidity interfaces, NatSpec, and tests live in [`bleu/byos-co
 flowchart TB
     subgraph On-chain
         E[Escrow<br/>ERC20 + AccessControl]
-        F[TrampolineFactory<br/>CREATE2 deployer + EIP-712 domain]
+        F[TrampolineFactory<br/>CREATE2 deployer + frozen chain ID]
         T1[Trampoline A]
         T2[Trampoline B]
         T3[Trampoline ...]
@@ -25,7 +25,7 @@ flowchart TB
     T1 & T2 & T3 -->|sweeps tokens back| S
 ```
 
-Each sub-solver gets exactly one Trampoline instance, deployed at a deterministic CREATE2 address derived from their address. The Escrow, factory, and EIP-712 domain form one deployment generation — a factory redeployment invalidates all outstanding proposal signatures.
+Each sub-solver gets exactly one Trampoline instance, deployed at a deterministic CREATE2 address derived from their address. The Escrow, factory, and instance domains form one deployment generation. New generations use different instance addresses and domains; retiring an old generation requires revoking all of its Escrow submitters.
 
 ## Escrow
 
@@ -149,7 +149,7 @@ Only callable when all gates pass:
 2. `tx.origin` holds `SUBMITTER_ROLE` on the Escrow — must be BYOS's submitter, not a rival solver replaying public calldata.
 3. `block.timestamp <= proposal.validUntil` — proposal not expired.
 4. `proposal.nonce` not previously used — replay protection.
-5. EIP-712 signature over `ProposalData + interactionsHash` is valid for `SUB_SOLVER` — verified via ECDSA `ecrecover` when `SUB_SOLVER` is an EOA, or via EIP-1271 `isValidSignature` when `SUB_SOLVER` is a contract — proves the sub-solver consented to this exact route and token pair.
+5. EIP-712 signature over `ProposalData + interactionsHash` is valid for `SUB_SOLVER` — verified via ECDSA `ecrecover` when `SUB_SOLVER` is an EOA, or via EIP-1271 `isValidSignature` when `SUB_SOLVER` is a contract — uses the executing instance's domain and proves the sub-solver consented to this route, token pair, and instance.
 
 Then:
 1. Records `GPv2Settlement`'s current buy-token balance.
@@ -174,7 +174,8 @@ These exist for intermediate-token dust and stray transfers. Trade tokens are sw
 |---|---|
 | `SUB_SOLVER()` | The sub-solver address (proposal signatures must recover to this). |
 | `SETTLEMENT()` | `GPv2Settlement` address (only allowed `execute` caller). |
-| `DOMAIN_SEPARATOR()` | EIP-712 domain from the deploying factory. |
+| `DOMAIN_SEPARATOR()` | Frozen EIP-712 domain hash with this instance as `verifyingContract`. |
+| `eip712Domain()` | ERC-5267 fields: BYOS, version 0.1, factory deployment-time chain ID, and this instance address; `fields = 0x0f`, no salt or extensions. |
 | `ESCROW()` | Escrow address (submitter registry). |
 | `noncesUsed(uint256)` | Whether a nonce has been consumed. |
 
@@ -207,7 +208,7 @@ These exist for intermediate-token dust and stray transfers. Trade tokens are sw
 
 ## TrampolineFactory
 
-CREATE2 deployer for Trampoline instances. Also anchors the EIP-712 domain separator that binds all proposal signatures to this deployment generation.
+CREATE2 deployer for Trampoline instances. Freezes its deployment-time chain ID and passes it to every instance; each instance constructs its own proposal domain. The factory domain is reserved for off-chain API read and cancellation authentication.
 
 ### Functions
 
@@ -215,7 +216,7 @@ CREATE2 deployer for Trampoline instances. Also anchors the EIP-712 domain separ
 |---|---|
 | `ensureDeployed(address subSolver) → address` | Idempotent CREATE2 deployment. Returns the instance address. Callable by anyone. Salt = `bytes32(uint256(uint160(subSolver)))`. |
 | `addressOf(address subSolver) → address` | Computes the deterministic CREATE2 address. Works before deployment (counterfactual). |
-| `domainSeparator() → bytes32` | The EIP-712 domain separator. |
+| `eip712Domain()` | ERC-5267 fields with the frozen chain ID and factory as `verifyingContract`; not a proposal-signing domain. No domain hash getter is exposed. |
 | `SETTLEMENT() → address` | `GPv2Settlement` address baked into instances. |
 | `ESCROW() → address` | Escrow address baked into instances. |
 
@@ -227,6 +228,7 @@ CREATE2 deployer for Trampoline instances. Also anchors the EIP-712 domain separ
 
 ### How BYOS interacts with TrampolineFactory
 
+- **At signature verification**: resolves `addressOf(subSolverAddress)` and reads the instance's `eip712Domain()` before ECDSA or EIP-1271 verification.
 - **At validation**: calls `addressOf(subSolver)` to resolve the Trampoline address for simulation. Cached — addresses are immutable.
 - **At settlement crafting**: uses `addressOf` to compute the CREATE2 address for encoding the `transfer` and `execute` interactions. Pure local computation (keccak256 + ABI encoding), no RPC.
 
