@@ -65,6 +65,7 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 ## Execution gas budget
 
 **gasLimit** — the sub-solver-signed maximum measured gas consumed inside the
-Trampoline `execute` body, through its output-floor check. **Executed.gasUsed** is
-that pre-refund measurement. Neither is the simulated full-settlement gas used by
+Trampoline `execute` body, through its output-floor check, before refunds. Gas
+usage and the signed limit are not emitted in `Executed`. The budget is separate
+from the simulated full-settlement gas used by
 the service for scoring and gas cuts. See [signed execution gas budget](design-document#signed-execution-gas-budget).

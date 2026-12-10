@@ -398,8 +398,10 @@ excludes dispatch and ABI decoding before the body, the final gas-limit comparis
 
 Execution reverts with `Trampoline_GasLimitExceeded(gasUsed, gasLimit)` when the
 measured value exceeds the signed ceiling; equality passes. The revert rolls back
-all route effects and nonce consumption. `Executed` includes both the signed limit
-and this same measured value. No event survives a reverted settlement.
+all route effects and nonce consumption. `Executed` retains its four fields
+(`orderUidHash`, `delta`, `floor`, `ceiling`); gas usage and the signed limit are not
+emitted. The signed limit is available in calldata, and the measured value is
+available in the over-budget revert. No event survives a reverted settlement.
 
 This is a success condition, not a hard gas-forwarding cap. A route can spend more
 than its budget before the comparison, and out-of-gas can prevent the custom error.
@@ -408,18 +410,19 @@ costs or change Track A debit policy.
 
 The service continues using simulated full-settlement gas for scoring, gas-cut
 sizing and collateral admission, and receipt gas for actual transaction costs.
-These quantities must not be replaced by the signed ceiling or event measurement.
+These quantities must not be replaced by the signed ceiling or execute-body measurement.
 Sub-solvers should simulate and add headroom for state and warm/cold-access changes;
-a provider's route estimate may cover a different scope. The reference shared
-pipeline uses a 5,000,000-gas provisional discovery budget, then signs measured
-usage plus 20% and 30,000 gas. Simpler reference clients use an explicit
-1,000,000-gas budget. Neither is an operator-adjustable signed value.
+a provider's route estimate may cover a different scope. Clients can use
+execute-body traces or the measured usage from a simulated over-budget revert,
+then sign measured usage plus headroom, for example 20% and 30,000 gas. Simpler
+clients can use an explicit 1,000,000-gas budget. BYOS cannot adjust the signed value.
 
-Changing the tuple, type hash and event signature is a breaking contract generation.
+Changing the tuple and type hash is a breaking contract generation; the event
+signature is unchanged.
 Existing immutable instances cannot adopt it. Rollout requires a new Escrow/factory/
 Trampoline generation and fresh proposal signatures; the factory address separates
 EIP-712 domains even if the domain version remains `0.1`. Preserve historical
-proposals with an absent gas limit and decode their original four-field event;
+proposals with an absent gas limit and continue decoding the four-field event;
 never fabricate or backfill a signed limit for them. Drain old submissions and
 retain their generation configuration for receipt reconciliation before cutover.
 
@@ -680,7 +683,7 @@ Because the order is real, the user has genuinely approved the vault relayer and
 
 The simulation does not model three calldata words: the encoder fixes the executed amount at the full order amount and the clearing prices at the raw proposal amounts, while the real transaction subtracts the gas cut and substitutes the driver's own per-trade prices, then applies protocol fees. The gas is the same — same tokens, same interactions, same trade, same storage touched — and the divergence is one-directional, since the real transaction pays the user less than the simulated one, never more. A proposal that simulates successfully therefore cannot fail the settlement's limit check because of the cut.
 
-**simulationBuyAmount and the effective clearing price.** `eth_simulateV1` returns the logs emitted during simulation. The Trampoline emits `Executed(_orderUidHash, _delta, _floor, _ceiling, _gasLimit, _gasUsed)` where `_delta` is the actual buy-token amount the route delivered to the settlement. This value is stored as `simulationBuyAmount` on the proposal. At `/solve` time, the effective clearing price is:
+**simulationBuyAmount and the effective clearing price.** `eth_simulateV1` returns the logs emitted during simulation. The Trampoline emits `Executed(_orderUidHash, _delta, _floor, _ceiling)` where `_delta` is the actual buy-token amount the route delivered to the settlement. This value is stored as `simulationBuyAmount` on the proposal. At `/solve` time, the effective clearing price is:
 
 ```
 effectiveBuyAmount = min(simulationBuyAmount, quoteBuyAmount)

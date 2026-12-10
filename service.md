@@ -159,9 +159,9 @@ candidate selection, execute encoding and permanent history. Store it as TEXT in
 both proposal tables; historical rows remain NULL. Never execute a historical
 signature against the new generation. API responses expose NULL for those rows.
 
-Decode `Executed(orderUidHash, delta, floor, ceiling, gasLimit, gasUsed)` for new
-generations. Match emitter and signed terms, including the limit, when reading
-receipts. Historical receipt processing retains the original event ABI and factory
-configuration. The event measurement is separate from existing simulated
-full-settlement `gasUsed`, which continues to drive scoring, gas cuts and collateral.
+Decode `Executed(orderUidHash, delta, floor, ceiling)` for both generations.
+Match emitter and signed amount terms when reading receipts; the event does not
+include gas usage or the signed limit. Historical receipt processing retains its
+factory configuration. Simulated full-settlement `gasUsed` continues to drive
+scoring, gas cuts and collateral independently of the execute-body budget.
 See [the budget definition](design-document#signed-execution-gas-budget).

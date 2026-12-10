@@ -101,10 +101,11 @@ Do not add the order's own pre/post hooks to your route. BYOS includes them in s
 ### Execution gas budget
 
 Include a positive `gasLimit` decimal string in every proposal and sign it as the
-last `ProposalData` field, after `nonce`. Simulate the complete `execute` call,
-read `Executed.gasUsed` and add headroom. The shared reference client uses measured
-usage plus 20% and 30,000 gas after discovery with a provisional 5,000,000-gas
-budget. Re-sign the final amounts and budget together; BYOS cannot alter them.
+last `ProposalData` field, after `nonce`. Simulate the complete `execute` call
+and estimate the execute-body measurement from a trace or the usage reported by a
+simulated `Trampoline_GasLimitExceeded` revert. Add headroom, for example 20% and
+30,000 gas, then re-sign the final amounts and budget together; BYOS cannot alter
+them. `Executed` does not include gas usage or the limit.
 
 This limit covers the measured execute body, including signature verification and
 nonce storage. It does not include the surrounding settlement or represent a fee
