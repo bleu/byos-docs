@@ -195,7 +195,7 @@ Nothing above is specific to an order kind. For either kind the instance receive
 | Floor means | the minimum output the sub-solver commits to deliver | at least the user's exact `buyAmount` (`minBuyAmount == quoteBuyAmount`) |
 | Typical leftover | buy-token over-delivery above the floor | unconsumed sell token, returned by the sweep |
 
-The Trampoline can execute same-token routes, but BYOS does not admit same-asset orders, including same-token hook orders. A route-output delta floor is not sufficient to make the resulting trade safe: the driver's token-keyed clearing-price map cannot encode independent sell and buy prices for one asset, so its payout can exceed the route output and consume settlement buffers. The service rejects these orders with `NoSameAssetOrders` before simulation and excludes them from `/solve`, including previously cached candidates. Addresses are compared case-insensitively, and the chain's native marker and wrapped native token are treated as the same asset in either direction. This service restriction does not require the Trampoline contract to reject equal token addresses.
+BYOS does not admit same-asset orders, including same-token hook orders. The delta floor does not make them safe: the driver's clearing prices are keyed by token, so they cannot give one asset independent sell and buy prices, and the payout can exceed the route output and consume settlement buffers. The service rejects them with `NoSameAssetOrders` before simulation ([envelope check](#simulation)). This is a service rule; the Trampoline still accepts equal token addresses.
 
 ### The outcomes at a glance
 
@@ -724,7 +724,7 @@ One winner per order UID, filtered and ranked at `/solve` time with local comput
 
 1. Expiry: `validUntil > now`.
 2. Order liveness: the order UID is present in the auction.
-3. Exclude same-asset orders, including native/wrapped-native pairs in either direction, even when candidates were cached before this restriction.
+3. Exclude same-asset orders, including cached candidates.
 4. Amount matching against the auction's order state.
 5. Score rank by `surplus - gas`, using cached gas and the auction's prices.
 6. Gas cut sizing; drop the proposal if taking the cut would breach the user's signed limit.

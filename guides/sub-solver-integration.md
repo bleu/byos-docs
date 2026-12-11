@@ -96,7 +96,7 @@ Your instance cannot use settlement funds or other instances. Remaining tokens s
 
 Use the auction's token addresses in your proposal. For a native buy, quote the wrapped native token at the provider and deliver it to settlement; keep the auction's `buyToken` in the signed proposal. BYOS restores the user's signed order for simulation, and the driver handles native payout. Do not add a second unwrap.
 
-Do not add the order's own pre/post hooks to your route. BYOS includes them in simulation; the driver includes them at settlement. Orders with `flashloanHint` use BYOS's flash-loan router. Reject general Atomic Bundle orders with `wrappers`, and orders with non-ERC20 balance sources or destinations; BYOS rejects them as `UnsupportedOrder`. BYOS also rejects same-asset orders as `NoSameAssetOrders`, including same-token hook orders and native/wrapped-native pairs in either direction. Addresses are compared case-insensitively using the chain's wrapped native token.
+Do not add the order's own pre/post hooks to your route. BYOS includes them in simulation; the driver includes them at settlement. Orders with `flashloanHint` use BYOS's flash-loan router. Reject general Atomic Bundle orders with `wrappers`, and orders with non-ERC20 balance sources or destinations; BYOS rejects them as `UnsupportedOrder`. BYOS rejects same-asset orders, including native/wrapped-native pairs, as `NoSameAssetOrders`.
 
 ### Headroom
 

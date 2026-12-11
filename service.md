@@ -29,7 +29,7 @@ flowchart LR
     V -->|fail| R400[400 rejected + reason]
 ```
 
-`POST /proposals` checks the signature, expiry, escrow, order envelope, and simulation before returning. The envelope rejects same-asset orders with `NoSameAssetOrders`, including hook orders and native/wrapped-native pairs in either direction; `/solve` also excludes cached candidates for these orders. A `200` means the proposal is a candidate. A `400` means it failed validation or the auction is unavailable. Candidates remain in memory until selection; a restart loses them.
+`POST /proposals` checks the signature, expiry, escrow, order envelope, and simulation before returning. The envelope rejects same-asset orders with `NoSameAssetOrders`. A `200` means the proposal is a candidate. A `400` means it failed validation or the auction is unavailable. Candidates remain in memory until selection; a restart loses them.
 
 Before simulation, require `effectiveBalance >= MIN_COLLATERAL`. After simulation, check exposure against the available collateral. Admission is concurrent and can exceed escrow; see [collateral gates](design-document#collateral-gates-and-deployment-penalty-cap).
 
