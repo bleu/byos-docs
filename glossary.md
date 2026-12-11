@@ -30,9 +30,9 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 
 - **Proposal** — an EIP-712-signed message authorizing BYOS to attempt a settlement of a specific route, and consenting to the associated escrow risk. Immutable: amounts (`sellAmount`, `minBuyAmount`, `quoteBuyAmount`), interactions, expiry, nonce, and signature form one signed unit, so there is no update operation. One proposal commits to exactly one order. Field-level definition is in [the design document](design-document#proposal-schema); the wire shape is in `byos-service`'s [`crates/byos/openapi.yml`](https://github.com/bleu/byos-service/blob/main/crates/byos/openapi.yml).
 
-- **Nonce** — an unordered `uint256` chosen by the sub-solver. Successful execution or explicit cancellation permanently makes it unavailable on that Trampoline instance. Independently cancellable proposals and replacements use distinct nonces.
+- **Nonce** — an unordered `uint256` chosen by the sub-solver. Successful execution or explicit cancellation permanently makes it unavailable on that Trampoline instance.
 
-- **On-chain proposal cancellation** — the sub-solver permanently invalidating selected nonces through its Trampoline, independently of BYOS. Blocks all proposals sharing those nonces; cancellation landing before a committed settlement may make that settlement revert. See [the design document](design-document#on-chain-proposal-cancellation).
+- **On-chain proposal cancellation** — the sub-solver permanently invalidates nonces through its Trampoline, without BYOS. It blocks all proposals that use those nonces. See [the design document](design-document#on-chain-proposal-cancellation).
 
 - **Trampoline** — the contract that receives a route's `sellAmount`, executes the sub-solver's interactions as itself, sweeps both trade tokens back to `GPv2Settlement`, and enforces `minBuyAmount` as a floor. Confines sub-solver code to a fund-less context so it cannot reach settlement buffers or plant an exploitable approval. One immutable instance per sub-solver, at a deterministic CREATE2 address, deployed at escrow-deposit time. See [the design document](design-document#trampoline).
 

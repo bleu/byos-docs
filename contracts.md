@@ -161,7 +161,7 @@ Emits `Executed(orderUidHash, delta, floor, ceiling)` where `floor` = `minBuyAmo
 
 #### Nonce cancellation
 
-`cancelNonces(uint256[] _nonces)` permanently invalidates selected nonces. Only `SUB_SOLVER` may call, including a contract sub-solver calling directly. Previously available nonces are marked in `noncesUsed` and emit `NonceCancelled`; empty batches, duplicates, and already consumed nonces are no-ops. Every proposal sharing a nonce is blocked, while other nonces for the same order remain valid. See [on-chain proposal cancellation](design-document#on-chain-proposal-cancellation) for settlement races and required service integration. Existing immutable deployments require migration to a generation supporting this function.
+`cancelNonces(uint256[] _nonces)` permanently invalidates nonces. Only `SUB_SOLVER` can call it. Each available nonce is set in `noncesUsed` and emits `NonceCancelled`; used nonces are skipped. See [on-chain proposal cancellation](design-document#on-chain-proposal-cancellation).
 
 #### Residue claim
 

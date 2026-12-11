@@ -155,7 +155,7 @@ Run a loop: quote, sign, submit, poll, resubmit. This loop is the intended opera
 
 To replace a route, cancel the earlier candidate and submit a new proposal with a new nonce. A new submission does not cancel an earlier candidate.
 
-For a deployment generation supporting [on-chain cancellation](../design-document#on-chain-proposal-cancellation), call `cancelNonces` on your Trampoline from the sub-solver address to permanently invalidate selected nonces. This also blocks proposals already submitted to the driver and may cause an in-flight settlement to revert, with the existing Track A attribution rules. It cancels every proposal sharing those nonces, not every proposal for the order. Duplicate or already consumed nonces are no-ops. This is distinct from the HTTP `DELETE` endpoint and requires no API signature; contract sub-solvers must execute the transaction through their signing contract.
+To cancel on-chain, call `cancelNonces` on your Trampoline from your sub-solver address. This also blocks proposals already sent to the driver. If a settlement reverts because of the cancellation, the normal Track A debit applies. See [on-chain cancellation](../design-document#on-chain-proposal-cancellation).
 
 ## 8. Error handling
 
