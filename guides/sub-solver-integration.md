@@ -172,7 +172,7 @@ To replace a route, cancel the earlier candidate and submit a new proposal with 
 | `SolverOutbid` | None | The submitted proposal was lost to an external solver (on-chain Trade event found). Resubmit or move to the next order. |
 | `Lost/UnknownOutput` | None (provisional) | The outcome worker found no driver outcome within the window and no on-chain trade. May be corrected by a late driver notification. |
 | Settlement reverted on-chain | [Track A](../design-document#track-a) debit | BYOS debits your escrow immediately. You have a 72-hour dispute window. |
-| Settlement started, then abandoned | 10% of frozen `c_l`, once | Debit requires matching driver start and abandonment evidence. You have a 72-hour dispute window. |
+| Settlement started, then abandoned | Frozen `c_l` + 25,000 gas at the auction gas price, once | Debit requires matching driver start and abandonment evidence. You have a 72-hour dispute window. |
 <!-- | CoW raised an EBBO or fairness claim | [Track B](../design-document#track-b) passthrough | BYOS freezes your balance and sends you the certificate and evidence. | -->
 
 ### Rate limits: `429` and `503`

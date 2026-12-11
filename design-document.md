@@ -504,7 +504,7 @@ it cannot overwrite a confirmed contradictory chain outcome.
 
 **Penalty eligibility requires evidence.** `settlementTxHash` identifies a confirmed settlement transaction. `penaltyTxHash` identifies an escrow debit. A driver cancellation supplies no cancellation transaction hash.
 
-Charge non-settlement only when durable start and abandonment notifications match the same auction and solution. Either arrival order is valid. The charge is 10% of the frozen `c_l`. A timeout or competitive loss alone is not chargeable. Revert debits require `SettlementReverted`, or a legacy null reason with a settlement hash. Never apply the revert debit to `DriverCancelled`.
+Charge non-settlement only when durable start and abandonment notifications match the same auction and solution. Either arrival order is valid. The charge is the frozen `c_l` plus the [cancellation gas allowance](#track-a). A timeout or competitive loss alone is not chargeable. Revert debits require `SettlementReverted`, or a legacy null reason with a settlement hash. Never apply the revert debit to `DriverCancelled`.
 
 A late confirmed outcome cancels an unsigned abandonment debit. If the debit is already signed or landed, preserve its evidence and require manual reconciliation. Do not issue a second debit or an automatic refund. Keep existing penalty hashes through corrections. Duplicate notifications have no extra effect; historical rows remain unchanged.
 
@@ -813,8 +813,8 @@ CoW's own framework has four enforcement layers ([`reference/cow-solver-slashing
 | Scenario | Track | Amount | Timing | Dispute | Arbiter |
 |---|---|---|---|---|---|
 | Settlement reverts on-chain | A | `gas + c_l` | immediate debit | 72h | BYOS |
-| Settlement misses block deadline | A | `gas + c_l` | immediate debit | 72h | BYOS |
-| Won auction, BYOS chose not to settle | A (non-settlement) | 10% of `c_l` | immediate debit | 72h | BYOS |
+| Settlement misses block deadline without a mined settlement | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | immediate debit | 72h | BYOS |
+| Confirmed abandonment after submission started | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | immediate debit | 72h | BYOS |
 | EBBO / unfair pricing | B | CoW certificate amount | freeze on receipt | 36h | CoW core team |
 | Catch-all malicious behavior | B | CoW-determined amount | freeze on receipt | 36h | CoW core team |
 
@@ -865,7 +865,7 @@ after simulation, so a rejection still consumes simulation work.
 Store each solution's cap with its auction attribution before returning the bid.
 Revert and non-settlement charges use this frozen cap. Later prices and auctions
 do not change the charge. Keep validation prices separate from auction evidence.
-Use the absolute cap for legacy rows without a cap snapshot. Retain unresolved
+Revert handling uses the absolute cap for legacy rows without a cap snapshot. Non-settlement attempts missing a cap or valid auction gas-price snapshot require reconciliation. Retain unresolved
 penalty evidence, including signed debits that await recovery.
 
 ### Track A
@@ -875,13 +875,15 @@ Routine, fast, provable.
 | Stage | Actor | What happens | Timing |
 |---|---|---|---|
 | Trigger | chain | settlement reverts, misses its deadline, or BYOS abandons it after winning | T₀ |
-| Debit | BYOS | operator calls `debit(S, amount, reason)` for `gas + c_l`, or `0.1 × c_l` for non-settlement | T₀ + seconds |
-| Dispute | sub-solver | 72h window on narrow grounds: wrong attribution, the transaction did not revert, the amount exceeds `gas + c_l` | 72h |
+| Debit | BYOS | operator calls `debit(S, amount, reason)` for `gas + c_l`, or `c_l + 25,000 × auctionGasPrice` for non-settlement | T₀ + seconds |
+| Dispute | sub-solver | 72h window on narrow grounds: wrong attribution, missing required failure evidence, or an amount exceeding the applicable formula | 72h |
 | Resolution | BYOS | reviews and decides, unilaterally | after the window |
 
-Track A is BYOS-unilateral because for reverts and deadline misses everything is on-chain verifiable: the receipt, the gas cost, and the Trampoline CREATE2 address that identifies the sub-solver.
+Track A is BYOS-unilateral. For mined reverts, the inputs are on-chain verifiable: the receipt, the gas cost, and the Trampoline CREATE2 address that identifies the sub-solver.
 
-**Non-settlement requires matching driver evidence.** Retain `settlementStarted` and a `cancelled`, `expired`, or `fail` notification for the same auction and solution. Charge 10% of the frozen `c_l` once. See [penalty eligibility and corrections](#states). This evidence depends on BYOS's internal records, an accepted trust assumption.
+**Non-settlement requires matching driver evidence.** Retain `settlementStarted` and a `cancelled`, `expired`, or `fail` notification for the same auction and solution. Charge once. See [penalty eligibility and corrections](#states). This evidence depends on BYOS's internal records, an accepted trust assumption.
+
+**Cancellation gas allowance.** A non-settlement debit is the frozen `c_l` plus `25,000 × auctionGasPrice`. `auctionGasPrice` is the bid's auction `effectiveGasPrice`, in wei per gas. The allowance approximates the driver's cancellation self-transfer cost; it does not need a mined cancellation receipt. Freeze the gas price, the cap, and the amount when the settlement attempt is first recorded. If a snapshot is missing or malformed, reconcile manually; do not use a later price. Success or revert evidence replaces an unsigned abandonment charge.
 
 **Infra failures are excluded.** A settlement that reverts because of BYOS's own orchestration — a trampoline missing after a deposit-transaction reorg, for instance — is BYOS's cost. The engine must distinguish "sub-solver route reverted" from "BYOS orchestration failed" before debiting.
 
