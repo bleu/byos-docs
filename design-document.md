@@ -274,7 +274,7 @@ Anyone may deposit for a sub-solver with no pending withdrawal. The sub-solver w
 
 **Authorization is blanket, not per-proposal.** Depositing grants BYOS standing debit authority up to the sub-solver's balance. On-chain EIP-712 verification per debit was rejected: it adds gas and complexity for marginal benefit, since the operator is already a trusted role and sub-solvers have an off-chain relationship with BYOS.
 
-`debit` burns the lesser of the requested amount and the account's current Escrow token balance. It can collect zero without reverting for insufficient balance. Escrow emits one `Debited(subSolver, amount, shortfall, reason)` event per successful debit. `amount` is what Escrow collected. `shortfall` is the unpaid amount. Their sum is the requested amount. Only `amount` increases `accumulatedDebits`. The operator can debit an account during a pause, a freeze, or a pending withdrawal.
+`debit` burns the lesser of the requested amount and the account's balance. It can collect zero. The `Debited(subSolver, amount, shortfall, reason)` event gives the collected `amount` and the unpaid `shortfall`; their sum is the request. The operator can debit during a pause, a freeze, or a pending withdrawal.
 
 The contract is a **dumb ledger**. It enforces bounds — who may debit, cooldown, pause, freeze, transfer restrictions — but never the correctness of a debit's reason. Reserve calculations, proposal eligibility, and transfer-chain debit caps live in the service.
 
@@ -854,7 +854,7 @@ Track A and Track B penalties for the same settlement **stack**. There is no cre
 
 **Minimum escrow balance** is a flat floor; the separate cumulative collateral gate covers simulated gas and penalty exposure as described below.
 
-**On shortfall**, BYOS reads the unpaid amount from the `Debited` event. It can recover that amount from [recipients of transferred collateral](#collateral-transfers), subject to the recipient cap. BYOS covers any amount it cannot collect. A sub-solver with zero collateral is ineligible. There is no permanent ban or debt tracking.
+**On shortfall**, BYOS can recover the event's `shortfall` from [recipients of transferred collateral](#collateral-transfers). BYOS covers the rest. A sub-solver with zero collateral is ineligible. There is no permanent ban or debt tracking.
 
 Deployments adopt this collateral policy through an announced service and database migration. Announce the parameters before accepting proposals. Keep historical charges unchanged. Later policy changes also require an announced migration. The escrow contract remains immutable.
 
@@ -961,7 +961,7 @@ Track B stays out of the proposal state machine: a ruling months later is an acc
 
 The 36h sub-solver window is tight, and sub-solvers without responsive operations may struggle. It is what remains after BYOS reserves the other 36h of its own 72h CoW window to process and relay.
 
-If the sub-solver has withdrawn or their collateral does not cover the claim, BYOS covers any amount it cannot recover under the [recipient cap](#collateral-transfers).
+If the sub-solver has withdrawn or its collateral does not cover the claim, BYOS covers the amount it cannot recover ([collateral transfers](#collateral-transfers)).
 
 ### Attribution
 

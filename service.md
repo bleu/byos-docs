@@ -74,7 +74,7 @@ Processes Track A debits and post-settlement buffer accounting:
 
 Read the single `Debited(subSolver, amount, shortfall, reason)` event from the confirmed debit receipt. Record `amount` as what Escrow collected and use `shortfall` as the unpaid amount. A partial or zero collection is a successful debit. Do not retry the original amount because of a shortfall.
 
-To recover a shortfall for penalties the sender incurred before a transfer, trace collateral through completed `Transfer` events. For each recipient, the BYOS service must cap the debit request at the lesser of the remaining shortfall and the collateral traced to that recipient. Escrow does not enforce this cap. After each recovery debit, reduce the remaining shortfall by the `amount` in its `Debited` event. BYOS covers any amount it cannot collect.
+To recover a shortfall for penalties the sender incurred before a transfer, trace collateral through completed `Transfer` events. For each recipient, cap the debit at the lesser of the remaining shortfall and the collateral traced to that recipient; Escrow does not enforce this cap. Reduce the remaining shortfall by each `Debited.amount`. BYOS covers the rest.
 
 ## Proposal lifecycle
 
