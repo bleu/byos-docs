@@ -46,7 +46,7 @@ When a settlement that carries your route fails on-chain, BYOS debits the cost f
 
 Deposit native token into the [Escrow](../design-document#escrow) for your address. Any address can fund a sub-solver address. Only the sub-solver address can withdraw.
 
-The deposit deploys your Trampoline at a deterministic address. Resolve it with `TrampolineFactory.addressOf(yourAddress)`. More collateral also increases your API rate limit.
+The deposit deploys your Trampoline at a deterministic address. Resolve it with `TrampolineFactory.addressOf(yourAddress)`. Wait until the deployment is finalized before you submit proposals. Until then, BYOS rejects proposals with `TrampolineNotFinalized`. More collateral also increases your API rate limit.
 
 Keep enough effective balance for both collateral checks:
 
@@ -213,7 +213,7 @@ Fynd and Binance currently submit sell orders only. Use the [OpenAPI document](h
 
 Before you go live, make sure that:
 
-- [ ] You funded the Escrow above the minimum. A deposit also deploys your Trampoline.
+- [ ] You funded the Escrow above the minimum and your Trampoline deployment has finalized.
 - [ ] You verified your EIP-712 hashes against the contract's test vectors (not your own derivation). The struct has nine fields.
 - [ ] Your domain configuration points to the correct chain and contracts generation.
 - [ ] Your `validUntil` value is within the ingestion cap.

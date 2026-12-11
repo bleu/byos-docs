@@ -244,7 +244,7 @@ As defense in depth, BYOS authors the approvals itself: exact `sellAmount`, rout
 
 Native ETH follows the same rule. The instance performs any required WETH wrap or unwrap internally, within the single settlement, and any ETH balance remaining afterwards is swept back or the settlement reverts.
 
-**Deployment happens at escrow-deposit time, paid by the sub-solver.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Settlements assume the instance exists; there is no on-chain existence guard in the hot path. Since the API is collateral-gated, no escrow deposit means no valid proposal, so a valid proposal implies a deployed trampoline. The only residual is a reorg of the deposit transaction, handled as an infra failure ([`#track-a`](#track-a)).
+**Deployment happens at escrow-deposit time, paid by the sub-solver.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Before it accepts a proposal, BYOS requires code at the instance address in finalized state (`eth_getCode` at block tag `finalized`). `addressOf` only computes the CREATE2 address and does not prove deployment. BYOS caches the address only after this check passes. If the check fails, the proposal is rejected with `TrampolineNotFinalized`. An RPC error does not bypass the check. Simulation and collateral checks use current state. Settlements have no on-chain existence guard.
 
 Per-instance isolation earns its keep on three things a shared trampoline cannot offer: it confines any un-sweepable residual to its originating sub-solver, it permits safe approval reuse for gas, and it gives on-chain attribution ([`#attribution`](#attribution)).
 
@@ -543,6 +543,7 @@ Every reason a proposal stops competing, grouped by when it happens:
 | Proposed slippage outrange | Gap between `minBuyAmount` and `quoteBuyAmount` exceeds the configured bps or native-token cap (sell orders only) |
 | Unprofitable | Score (`surplus - gas`) is zero or negative on first simulation |
 | Simulation failed | The full settlement simulation reverted — terminal |
+| `TrampolineNotFinalized` | The instance is absent from finalized chain state; deploy and retry after finality |
 | Simulation missing Executed event | Simulation succeeded but the Trampoline did not emit an `Executed` event — terminal |
 
 **At auction close**
