@@ -48,7 +48,7 @@ When a settlement that carries your route fails on-chain, BYOS debits the cost f
 
 Deposit native token into the [Escrow](../design-document#escrow) for your address. Any address can fund a sub-solver address. Only the sub-solver address can withdraw.
 
-The deposit deploys your Trampoline at a deterministic address. Resolve it with `TrampolineFactory.addressOf(yourAddress)`. More collateral also increases your API rate limit.
+The deposit deploys your Trampoline at a deterministic address. Resolve it with `TrampolineFactory.addressOf(yourAddress)`. Wait until the deployment is finalized before you submit proposals. Until then, BYOS rejects proposals with `TrampolineNotFinalized`. More collateral also increases your API rate limit.
 
 Keep enough effective balance for both collateral checks:
 
@@ -100,7 +100,7 @@ Your instance cannot use settlement funds or other instances. Remaining tokens s
 
 Use the auction's token addresses in your proposal. For a native buy, quote the wrapped native token at the provider and deliver it to settlement; keep the auction's `buyToken` in the signed proposal. BYOS restores the user's signed order for simulation, and the driver handles native payout. Do not add a second unwrap.
 
-Do not add the order's own pre/post hooks to your route. BYOS includes them in simulation; the driver includes them at settlement. Orders with `flashloanHint` use BYOS's flash-loan router. Reject general Atomic Bundle orders with `wrappers`, and orders with non-ERC20 balance sources or destinations; BYOS rejects them as `UnsupportedOrder`.
+Do not add the order's own pre/post hooks to your route. BYOS includes them in simulation; the driver includes them at settlement. Orders with `flashloanHint` use BYOS's flash-loan router. Reject general Atomic Bundle orders with `wrappers`, and orders with non-ERC20 balance sources or destinations; BYOS rejects them as `UnsupportedOrder`. BYOS rejects same-asset orders, including native/wrapped-native pairs, as `NoSameAssetOrders`.
 
 ### Headroom
 
@@ -159,6 +159,8 @@ Run a loop: quote, sign, submit, poll, resubmit. This loop is the intended opera
 
 To replace a route, cancel the earlier candidate and submit a new proposal with a new nonce. A new submission does not cancel an earlier candidate.
 
+To cancel on-chain, call `cancelNonces` on your Trampoline from your sub-solver address. This also blocks proposals already sent to the driver. If a settlement reverts because of the cancellation, the normal Track A debit applies. See [on-chain cancellation](../design-document#on-chain-proposal-cancellation).
+
 ## 8. Error handling
 
 | What happened | Cost | Action |
@@ -176,7 +178,7 @@ To replace a route, cancel the earlier candidate and submit a new proposal with 
 | `SolverOutbid` | None | The submitted proposal was lost to an external solver (on-chain Trade event found). Resubmit or move to the next order. |
 | `Lost/UnknownOutput` | None (provisional) | The outcome worker found no driver outcome within the window and no on-chain trade. May be corrected by a late driver notification. |
 | Settlement reverted on-chain | [Track A](../design-document#track-a) debit | BYOS debits your escrow immediately. You have a 72-hour dispute window. |
-| Settlement started, then abandoned | 10% of frozen `c_l`, once | Debit requires matching driver start and abandonment evidence. You have a 72-hour dispute window. |
+| Settlement started, then abandoned | Frozen `c_l` + 25,000 gas at the auction gas price, once | Debit requires matching driver start and abandonment evidence. You have a 72-hour dispute window. |
 <!-- | CoW raised an EBBO or fairness claim | [Track B](../design-document#track-b) passthrough | BYOS freezes your balance and sends you the certificate and evidence. | -->
 
 ### Rate limits: `429` and `503`
@@ -217,7 +219,7 @@ Fynd and Binance currently submit sell orders only. Use the [OpenAPI document](h
 
 Before you go live, make sure that:
 
-- [ ] You funded the Escrow above the minimum. A deposit also deploys your Trampoline.
+- [ ] You funded the Escrow above the minimum and your Trampoline deployment has finalized.
 - [ ] You verified your EIP-712 hashes against the contract's test vectors (not your own derivation). The struct has nine fields.
 - [ ] Your domain configuration points to the correct chain and contracts generation.
 - [ ] Your `validUntil` value is within the ingestion cap.

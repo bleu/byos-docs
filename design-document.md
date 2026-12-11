@@ -196,7 +196,7 @@ Nothing above is specific to an order kind. For either kind the instance receive
 | Floor means | the minimum output the sub-solver commits to deliver | at least the user's exact `buyAmount` (`minBuyAmount == quoteBuyAmount`) |
 | Typical leftover | buy-token over-delivery above the floor | unconsumed sell token, returned by the sweep |
 
-The mechanism also covers same-token hook orders (`sellToken == buyToken`, always with `sellAmount > buyAmount`), where the user submits the order mainly to run hooks and the difference funds them. The delta check stays sound because the snapshot is taken after the funding transfer has already left `GPv2Settlement`: the sweep returning the unconsumed input is the delivery it measures, and the floor still guarantees the settlement is never net-drained. The shared token is swept once, and `execute` must not reject equal addresses.
+BYOS does not admit same-asset orders, including same-token hook orders. The delta floor does not make them safe: the driver's clearing prices are keyed by token, so they cannot give one asset independent sell and buy prices, and the payout can exceed the route output and consume settlement buffers. The service rejects them with `NoSameAssetOrders` before simulation ([envelope check](#simulation)). This is a service rule; the Trampoline still accepts equal token addresses.
 
 ### The outcomes at a glance
 
@@ -245,7 +245,7 @@ As defense in depth, BYOS authors the approvals itself: exact `sellAmount`, rout
 
 Native ETH follows the same rule. The instance performs any required WETH wrap or unwrap internally, within the single settlement, and any ETH balance remaining afterwards is swept back or the settlement reverts.
 
-**Deployment happens at escrow-deposit time, paid by the sub-solver.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Settlements assume the instance exists; there is no on-chain existence guard in the hot path. Since the API is collateral-gated, no escrow deposit means no valid proposal, so a valid proposal implies a deployed trampoline. The only residual is a reorg of the deposit transaction, handled as an infra failure ([`#track-a`](#track-a)).
+**Deployment happens at escrow-deposit time, paid by the sub-solver.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Before it accepts a proposal, BYOS requires code at the instance address in finalized state (`eth_getCode` at block tag `finalized`). `addressOf` only computes the CREATE2 address and does not prove deployment. BYOS caches the address only after this check passes. If the check fails, the proposal is rejected with `TrampolineNotFinalized`. An RPC error does not bypass the check. Simulation and collateral checks use current state. Settlements have no on-chain existence guard.
 
 Per-instance isolation earns its keep on three things a shared trampoline cannot offer: it confines any un-sweepable residual to its originating sub-solver, it permits safe approval reuse for gas, and it gives on-chain attribution ([`#attribution`](#attribution)).
 
@@ -256,6 +256,7 @@ Per-instance isolation earns its keep on three things a shared trampoline cannot
 - `msg.sender == GPv2Settlement` — a settlement context.
 - `tx.origin` holds the Escrow's `SUBMITTER_ROLE` — a settlement submitted by BYOS.
 - The sub-solver's EIP-712 signature over the route verifies, and `validUntil` has not passed.
+- The proposal nonce has not been consumed by successful execution or [on-chain cancellation](#on-chain-proposal-cancellation) on the instance.
 
 **Signature-gating** exists so a reverted settlement self-evidences exactly what the sub-solver authorized: the signed data is in the calldata, recoverable from the transaction. This makes Track A debits verifiable by any third party rather than only by BYOS. Without it, BYOS could substitute different interactions, submit a settlement that reverts, and debit the sub-solver for a fault it manufactured.
 
@@ -394,11 +395,32 @@ Eip712Domain {
 
 **There is no `escrow_account` field.** The sub-solver address is the escrow key and the Trampoline CREATE2 salt. For EOA sub-solvers, it is recovered from the signature via `ecrecover`. For contract sub-solvers, it is the `subSolverAddress` field, verified on-chain via EIP-1271. One address is load-bearing three ways. Delegation — sign with key K, collateral from account E — would complicate the Escrow's dumb-ledger design and is a v2 concern. A sub-solver running multiple strategies deposits separately per address. Key rotation uses a [collateral transfer](#collateral-transfers) and gives the new address its own Trampoline instance.
 
-**The nonce is a unique salt, enforced on-chain.** Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Any `uint256` is valid as long as it has not been consumed; there is no ordering rule. On-chain nonce enforcement provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce. Fill tracking alone would not prevent replay of `execute`, since a settlement need not include the order at all, so a third party could rerun a live proposal in a tradeless settlement. Third-party replay is additionally blocked by the submitter gate ([`#execution-authority`](#execution-authority)). Replay by BYOS's own submitter is prevented by the nonce check; `validUntil` further bounds the window.
+**The nonce is a unique salt, enforced on-chain.** Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Any `uint256` is valid until it is used by execution or [cancelled](#on-chain-proposal-cancellation) on the instance; there is no ordering rule. On-chain nonce enforcement provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce. Fill tracking alone would not prevent replay of `execute`, since a settlement need not include the order at all, so a third party could rerun a live proposal in a tradeless settlement. Third-party replay is additionally blocked by the submitter gate ([`#execution-authority`](#execution-authority)). Replay by BYOS's own submitter is prevented by the nonce check; `validUntil` further bounds the window.
 
 **The payload is raw interactions**, `Vec<{target, value, calldata}>` — arbitrary calls against any DEX or protocol, executed as-is. Structured routes would let BYOS author every call and forbid sub-solver approvals outright, but they would kill any-DEX generality and require BYOS to maintain a venue registry. Containment is the Trampoline's job, structurally. The sub-solver is fully responsible for the complete route, including required hooks and approvals; BYOS can accept or reject at gatekeeping, never patch.
 
 The **factory is a domain anchor**. Binding `verifyingContract` to the TrampolineFactory cleanly separates contract generations: v1 signatures do not verify against a v2 factory. A factory redeployment invalidates all outstanding signatures, so sub-solver clients must update their domain configuration.
+
+### On-chain proposal cancellation
+
+The sub-solver can call its Trampoline directly to permanently invalidate nonces. This is separate from the HTTP `DELETE` API. It works when BYOS is unavailable or has already sent the proposal to the driver. Older immutable deployments do not have this function.
+
+```solidity
+function cancelNonces(uint256[] calldata _nonces) external;
+event NonceCancelled(uint256 indexed _nonce);
+```
+
+Only `SUB_SOLVER` can call it; other callers revert with `Trampoline_OnlySubSolver`, also for an empty batch. A contract sub-solver must call from its contract address. No signature, escrow balance, or BYOS approval is necessary.
+
+Each available nonce is set in `noncesUsed` and emits `NonceCancelled`. Duplicates and used nonces are skipped. There is no reset. `execute` rejects a cancelled nonce with `Trampoline_NonceAlreadyUsed`.
+
+A cancelled nonce blocks every proposal that uses it, for any order. Other nonces stay valid, also for the same order. To cancel all proposals for an order, cancel each of their nonces.
+
+**Settlement races are accepted.** If the cancellation lands first, a settlement with that nonce reverts. If the settlement lands first, the cancellation cannot undo it. A revert caused by a cancellation follows the normal [Track A](#track-a) rules: cancellation is not a penalty-free exit from a committed settlement. Cancellation alone is not grounds for a debit. If BYOS knowingly submits a cancelled proposal, the revert is a BYOS orchestration failure.
+
+**Service integration.** The service must observe `NonceCancelled`, check `noncesUsed`, and exclude cancelled proposals from validation and selection, across restarts and reorgs. The current service does not do this yet.
+
+Cancellation applies only to that instance on that chain. It does not revoke allowances or disable a signing key. The `ProposalData` schema does not change.
 
 ## Proposal API
 
@@ -510,7 +532,7 @@ it cannot overwrite a confirmed contradictory chain outcome.
 
 **Penalty eligibility requires evidence.** `settlementTxHash` identifies a confirmed settlement transaction. `penaltyTxHash` identifies an escrow debit. A driver cancellation supplies no cancellation transaction hash.
 
-Charge non-settlement only when durable start and abandonment notifications match the same auction and solution. Either arrival order is valid. The charge is 10% of the frozen `c_l`. A timeout or competitive loss alone is not chargeable. Revert debits require `SettlementReverted`, or a legacy null reason with a settlement hash. Never apply the revert debit to `DriverCancelled`.
+Charge non-settlement only when durable start and abandonment notifications match the same auction and solution. Either arrival order is valid. The charge is the frozen `c_l` plus the [cancellation gas allowance](#track-a). A timeout or competitive loss alone is not chargeable. Revert debits require `SettlementReverted`, or a legacy null reason with a settlement hash. Never apply the revert debit to `DriverCancelled`.
 
 A late confirmed outcome cancels an unsigned abandonment debit. If the debit is already signed or landed, preserve its evidence and require manual reconciliation. Do not issue a second debit or an automatic refund. Keep existing penalty hashes through corrections. Duplicate notifications have no extra effect; historical rows remain unchanged.
 
@@ -549,6 +571,7 @@ Every reason a proposal stops competing, grouped by when it happens:
 | Proposed slippage outrange | Gap between `minBuyAmount` and `quoteBuyAmount` exceeds the configured bps or native-token cap (sell orders only) |
 | Unprofitable | Score (`surplus - gas`) is zero or negative on first simulation |
 | Simulation failed | The full settlement simulation reverted — terminal |
+| `TrampolineNotFinalized` | The instance is absent from finalized chain state; deploy and retry after finality |
 | Simulation missing Executed event | Simulation succeeded but the Trampoline did not emit an `Executed` event — terminal |
 
 **At auction close**
@@ -662,6 +685,7 @@ Order data is fetched once from the CoW orderbook and cached for the process lif
 Before simulating, the order and proposal pair must pass a cheap envelope check with no RPC:
 
 - No bridging orders.
+- No same-asset orders (`NoSameAssetOrders`), including hook orders. Compare token addresses case-insensitively and normalize the native marker to the chain's wrapped native token in either direction. Reject before price requirements and simulation.
 - `erc20` balance flavors only; external and internal balance orders are rejected.
 - Amounts consistent with the order kind:
   - **Sell order (fill-or-kill):** `proposal.sellAmount == order.sellAmount`. The buy-amount envelope enforces `order.buyAmount <= proposal.minBuyAmount <= proposal.quoteBuyAmount`, and `proposal.quoteBuyAmount` must beat the order's limit price.
@@ -728,10 +752,11 @@ One winner per order UID, filtered and ranked at `/solve` time with local comput
 
 1. Expiry: `validUntil > now`.
 2. Order liveness: the order UID is present in the auction.
-3. Amount matching against the auction's order state.
-4. Score rank by `surplus - gas`, using cached gas and the auction's prices.
-5. Gas cut sizing; drop the proposal if taking the cut would breach the user's signed limit.
-6. Select the single highest-scoring proposal per order UID.
+3. Exclude same-asset orders, including cached candidates.
+4. Amount matching against the auction's order state.
+5. Score rank by `surplus - gas`, using cached gas and the auction's prices.
+6. Gas cut sizing; drop the proposal if taking the cut would breach the user's signed limit.
+7. Select the single highest-scoring proposal per order UID.
 
 A winner with a non-positive score is not returned: settling a trade expected to cost more in gas than it earns in surplus is worse than skipping the order. There is no escrow re-check on this path — escrow was validated once, inline at submission.
 
@@ -818,8 +843,8 @@ CoW's own framework has four enforcement layers ([`reference/cow-solver-slashing
 | Scenario | Track | Amount | Timing | Dispute | Arbiter |
 |---|---|---|---|---|---|
 | Settlement reverts on-chain | A | `gas + c_l` | immediate debit | 72h | BYOS |
-| Settlement misses block deadline | A | `gas + c_l` | immediate debit | 72h | BYOS |
-| Won auction, BYOS chose not to settle | A (non-settlement) | 10% of `c_l` | immediate debit | 72h | BYOS |
+| Settlement misses block deadline without a mined settlement | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | immediate debit | 72h | BYOS |
+| Confirmed abandonment after submission started | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | immediate debit | 72h | BYOS |
 | EBBO / unfair pricing | B | CoW certificate amount | freeze on receipt | 36h | CoW core team |
 | Catch-all malicious behavior | B | CoW-determined amount | freeze on receipt | 36h | CoW core team |
 
@@ -870,7 +895,7 @@ after simulation, so a rejection still consumes simulation work.
 Store each solution's cap with its auction attribution before returning the bid.
 Revert and non-settlement charges use this frozen cap. Later prices and auctions
 do not change the charge. Keep validation prices separate from auction evidence.
-Use the absolute cap for legacy rows without a cap snapshot. Retain unresolved
+Revert handling uses the absolute cap for legacy rows without a cap snapshot. Non-settlement attempts missing a cap or valid auction gas-price snapshot require reconciliation. Retain unresolved
 penalty evidence, including signed debits that await recovery.
 
 ### Track A
@@ -880,13 +905,15 @@ Routine, fast, provable.
 | Stage | Actor | What happens | Timing |
 |---|---|---|---|
 | Trigger | chain | settlement reverts, misses its deadline, or BYOS abandons it after winning | T₀ |
-| Debit | BYOS | operator calls `debit(S, amount, reason)` for `gas + c_l`, or `0.1 × c_l` for non-settlement | T₀ + seconds |
-| Dispute | sub-solver | 72h window on narrow grounds: wrong attribution, the transaction did not revert, the amount exceeds `gas + c_l` | 72h |
+| Debit | BYOS | operator calls `debit(S, amount, reason)` for `gas + c_l`, or `c_l + 25,000 × auctionGasPrice` for non-settlement | T₀ + seconds |
+| Dispute | sub-solver | 72h window on narrow grounds: wrong attribution, missing required failure evidence, or an amount exceeding the applicable formula | 72h |
 | Resolution | BYOS | reviews and decides, unilaterally | after the window |
 
-Track A is BYOS-unilateral because for reverts and deadline misses everything is on-chain verifiable: the receipt, the gas cost, and the Trampoline CREATE2 address that identifies the sub-solver.
+Track A is BYOS-unilateral. For mined reverts, the inputs are on-chain verifiable: the receipt, the gas cost, and the Trampoline CREATE2 address that identifies the sub-solver.
 
-**Non-settlement requires matching driver evidence.** Retain `settlementStarted` and a `cancelled`, `expired`, or `fail` notification for the same auction and solution. Charge 10% of the frozen `c_l` once. See [penalty eligibility and corrections](#states). This evidence depends on BYOS's internal records, an accepted trust assumption.
+**Non-settlement requires matching driver evidence.** Retain `settlementStarted` and a `cancelled`, `expired`, or `fail` notification for the same auction and solution. Charge once. See [penalty eligibility and corrections](#states). This evidence depends on BYOS's internal records, an accepted trust assumption.
+
+**Cancellation gas allowance.** A non-settlement debit is the frozen `c_l` plus `25,000 × auctionGasPrice`. `auctionGasPrice` is the bid's auction `effectiveGasPrice`, in wei per gas. The allowance approximates the driver's cancellation self-transfer cost; it does not need a mined cancellation receipt. Freeze the gas price, the cap, and the amount when the settlement attempt is first recorded. If a snapshot is missing or malformed, reconcile manually; do not use a later price. Success or revert evidence replaces an unsigned abandonment charge.
 
 **Infra failures are excluded.** A settlement that reverts because of BYOS's own orchestration — a trampoline missing after a deposit-transaction reorg, for instance — is BYOS's cost. The engine must distinguish "sub-solver route reverted" from "BYOS orchestration failed" before debiting.
 
