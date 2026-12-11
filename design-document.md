@@ -195,7 +195,7 @@ Nothing above is specific to an order kind. For either kind the instance receive
 | Floor means | the minimum output the sub-solver commits to deliver | at least the user's exact `buyAmount` (`minBuyAmount == quoteBuyAmount`) |
 | Typical leftover | buy-token over-delivery above the floor | unconsumed sell token, returned by the sweep |
 
-The mechanism also covers same-token hook orders (`sellToken == buyToken`, always with `sellAmount > buyAmount`), where the user submits the order mainly to run hooks and the difference funds them. The delta check stays sound because the snapshot is taken after the funding transfer has already left `GPv2Settlement`: the sweep returning the unconsumed input is the delivery it measures, and the floor still guarantees the settlement is never net-drained. The shared token is swept once, and `execute` must not reject equal addresses.
+BYOS does not admit same-asset orders, including same-token hook orders. The delta floor does not make them safe: the driver's clearing prices are keyed by token, so they cannot give one asset independent sell and buy prices, and the payout can exceed the route output and consume settlement buffers. The service rejects them with `NoSameAssetOrders` before simulation ([envelope check](#simulation)). This is a service rule; the Trampoline still accepts equal token addresses.
 
 ### The outcomes at a glance
 
@@ -657,6 +657,7 @@ Order data is fetched once from the CoW orderbook and cached for the process lif
 Before simulating, the order and proposal pair must pass a cheap envelope check with no RPC:
 
 - No bridging orders.
+- No same-asset orders (`NoSameAssetOrders`), including hook orders. Compare token addresses case-insensitively and normalize the native marker to the chain's wrapped native token in either direction. Reject before price requirements and simulation.
 - `erc20` balance flavors only; external and internal balance orders are rejected.
 - Amounts consistent with the order kind:
   - **Sell order (fill-or-kill):** `proposal.sellAmount == order.sellAmount`. The buy-amount envelope enforces `order.buyAmount <= proposal.minBuyAmount <= proposal.quoteBuyAmount`, and `proposal.quoteBuyAmount` must beat the order's limit price.
@@ -723,10 +724,11 @@ One winner per order UID, filtered and ranked at `/solve` time with local comput
 
 1. Expiry: `validUntil > now`.
 2. Order liveness: the order UID is present in the auction.
-3. Amount matching against the auction's order state.
-4. Score rank by `surplus - gas`, using cached gas and the auction's prices.
-5. Gas cut sizing; drop the proposal if taking the cut would breach the user's signed limit.
-6. Select the single highest-scoring proposal per order UID.
+3. Exclude same-asset orders, including cached candidates.
+4. Amount matching against the auction's order state.
+5. Score rank by `surplus - gas`, using cached gas and the auction's prices.
+6. Gas cut sizing; drop the proposal if taking the cut would breach the user's signed limit.
+7. Select the single highest-scoring proposal per order UID.
 
 A winner with a non-positive score is not returned: settling a trade expected to cost more in gas than it earns in surplus is worse than skipping the order. There is no escrow re-check on this path — escrow was validated once, inline at submission.
 
