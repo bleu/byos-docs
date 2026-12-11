@@ -119,11 +119,13 @@ Recover remaining tokens with `claimToken`. The signature commits to both calls.
 
 ## 6. Sign the proposal
 
-Use `byosDomain` and `signProposal` from `packages/common`, or implement the [proposal schema](../design-document#proposal-schema). The domain uses your chain ID and TrampolineFactory address. Update both when the deployment changes. Verify hashes against the deployment contract's test vectors.
+Sign proposals with your Trampoline's domain. Resolve your Trampoline with `factory.addressOf(subSolverAddress)` and read its domain with `eip712Domain()`. `verifyingContract` is your Trampoline, not the factory. Use the returned chain ID, not the RPC chain ID. `readByosDomain` and `signProposal` from `packages/common` do this. Verify hashes against the contract test vectors.
 
 Sign all nine `ProposalData` fields: `orderUidHash`, `sellToken`, `buyToken`, `sellAmount`, `minBuyAmount`, `quoteBuyAmount`, `interactionsHash`, `validUntil`, and `nonce`. `interactionsHash` commits to the exact route. Use a new nonce for each new proposal, and keep `validUntil` within the deployment limit.
 
 ## 7. Submit and poll
+
+Include `subSolverAddress` in every proposal, also when you sign as an EOA.
 
 Use the public BYOS endpoint (default port 9585). See [OpenAPI](https://github.com/bleu/byos-service-ts/blob/main/apps/byos/openapi.yml) for JSON fields and error responses.
 
@@ -141,9 +143,9 @@ For proposal lists, use `?includeArchived=true` to query the permanent log inste
 
 ### Read authentication
 
-Sign `ReadAuth { version: 1 }` once with the proposal domain. Send it in `X-Signature` for authenticated reads. This signature grants read access only. A proposal owned by another address returns `404`.
+API authentication uses the factory domain from `factory.eip712Domain()`, not your Trampoline domain. Sign `ReadAuth { version: 1 }` once with this domain. Send it in `X-Signature` for authenticated reads. This signature grants read access only. A proposal owned by another address returns `404`.
 
-For `DELETE`, sign `CancelProposal { proposalId }` with the same domain and send it in `X-Signature`. Use `signReadAuth` and `signCancellation` from `packages/common`.
+For `DELETE`, sign `CancelProposal { proposalId }` with the same factory domain and send it in `X-Signature`. Use `signReadAuth` and `signCancellation` from `packages/common`.
 
 ### Poll for status
 
@@ -221,7 +223,8 @@ Before you go live, make sure that:
 
 - [ ] You funded the Escrow above the minimum and your Trampoline deployment has finalized.
 - [ ] You verified your EIP-712 hashes against the contract's test vectors (not your own derivation). The struct has nine fields.
-- [ ] Your domain configuration points to the correct chain and contracts generation.
+- [ ] Proposals use your Trampoline domain; API reads and cancellations use the factory domain.
+- [ ] Every proposal declares `subSolverAddress`, also for EOAs.
 - [ ] Your `validUntil` value is within the ingestion cap.
 - [ ] Your route leaves headroom above the user's limit for the gas cut and the driver's fee shift.
 - [ ] For buy orders, `minBuyAmount == quoteBuyAmount == order.buyAmount`.
