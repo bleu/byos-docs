@@ -37,7 +37,7 @@ A per-chain, native-token **ERC20 contract** (inheriting OpenZeppelin's ERC20 + 
 
 | Role | Holder | Powers | Limits |
 |---|---|---|---|
-| **Owner** (DEFAULT_ADMIN_ROLE) | Multisig / Safe | Set cooldown, grant/revoke roles, transfer ownership (two-step), receive debited funds | — |
+| **Owner** (DEFAULT_ADMIN_ROLE) | Multisig / Safe | Set withdrawal and transfer cooldowns, grant/revoke roles, transfer ownership (two-step), receive debited funds | — |
 | **Operator** (OPERATOR_ROLE) | BYOS service EOA | `debit`, `freeze`, `unfreeze`, `pause`, `unpause` | Cannot withdraw funds, change config, or grant submitters |
 | **Submitter** (SUBMITTER_ROLE) | Solver EOA + auxiliary accounts | Identified by `tx.origin` in `Trampoline.execute` | No escrow authority at all; exists only for the Trampoline gate |
 
@@ -50,21 +50,24 @@ A compromised operator can grief (debit falsely, freeze, pause) but cannot steal
 | Function | What it does |
 |---|---|
 | `deposit(address subSolver) payable` | Mints tokens 1:1 with ETH. Deploys the Trampoline if this is the first deposit for that address. Reverts if `msg.value == 0` or the receiver has a pending withdrawal. |
+| `executeTransfer(address sender, uint256 id)` | Anyone can execute a pending request after the transfer cooldown. The request fixes the recipient and amount. Escrow deploys the recipient's Trampoline if necessary. The recipient does not need to send a transaction. |
 | `withdrawDebits()` | Sweeps `accumulatedDebits` to `defaultAdmin()`. Callable by anyone (keeper-friendly). Reverts if admin renounced or nothing to sweep. |
 
 #### Sub-solver
 
 | Function | What it does |
 |---|---|
-| `requestWithdrawal()` | Signals intent to withdraw the entire balance. `effectiveBalance` drops to zero immediately (sub-solver is offline for proposals). Starts the cooldown clock. |
+| `requestWithdrawal()` | Requests withdrawal of the full balance and starts the withdrawal cooldown. Cancels any outgoing transfer request. `effectiveBalance` drops to zero. |
 | `executeWithdrawal()` | After cooldown: burns tokens, sends ETH. Reverts if frozen, paused, cooldown not elapsed, or no balance. |
 | `cancelWithdrawal()` | Aborts the request, restores `effectiveBalance`. Callable regardless of freeze/pause state. |
+| `requestTransfer(address recipient, uint256 amount)` | Starts the transfer cooldown and returns a request ID. A sender can have one pending request. Balances stay unchanged and the sender's `effectiveBalance` drops to zero. |
+| `cancelTransfer(uint256 id)` | The sender cancels the request without moving collateral, even during a pause or freeze. |
 
 #### Operator
 
 | Function | What it does |
 |---|---|
-| `debit(address subSolver, uint256 amount, bytes32 reason)` | Burns tokens, accumulates to `accumulatedDebits`. Works on frozen addresses and during pause. Reverts if `amount > balanceOf`. |
+| `debit(address subSolver, uint256 amount, bytes32 reason)` | Burns up to the account's balance and adds only the collected amount to `accumulatedDebits`. Can collect zero. Works during a pause, a freeze, or a pending withdrawal. |
 | `freeze(address subSolver)` | Blocks `executeWithdrawal` and transfers for this address. No-op if already frozen. |
 | `unfreeze(address subSolver)` | Restores withdrawal and transfer ability. No-op if not frozen. |
 | `pause()` | Global emergency brake: blocks all transfers and `executeWithdrawal`. Deposits, debits, and withdrawal requests stay open. |
@@ -75,6 +78,7 @@ A compromised operator can grief (debit falsely, freeze, pause) but cannot steal
 | Function | What it does |
 |---|---|
 | `setCooldownPeriod(uint256 period)` | Updates the withdrawal cooldown. |
+| `setTransferCooldownPeriod(uint256 period)` | Updates the transfer cooldown for new and pending requests. |
 | `grantRole / revokeRole` | Manage OPERATOR_ROLE and SUBMITTER_ROLE. |
 | `beginDefaultAdminTransfer / acceptDefaultAdminTransfer` | Two-step ownership transfer (prevents address typos from bricking the contract). |
 
@@ -83,10 +87,12 @@ A compromised operator can grief (debit falsely, freeze, pause) but cannot steal
 | Function | Returns |
 |---|---|
 | `balanceOf(address)` | Token balance (single source of truth for escrow). |
-| `effectiveBalance(address)` | 0 if withdrawal pending, else `balanceOf`. Freeze does not affect it. |
+| `effectiveBalance(address)` | 0 if the account has a pending withdrawal or outgoing transfer. Otherwise `balanceOf`. Freeze does not affect it. |
 | `withdrawableBalance()` | Accumulated debit pool available to the Owner. |
 | `frozen(address)` | Whether an address is frozen. |
-| `cooldownPeriod()` | Current cooldown in seconds. |
+| `cooldownPeriod()` | Withdrawal cooldown in seconds. |
+| `transferCooldownPeriod()` | Transfer cooldown in seconds. |
+| `transferRequest(address sender)` | Outgoing transfer request with ID, recipient, amount, and request timestamp. ID is 0 if there is no request. |
 | `withdrawalRequestedAt(address)` | Request timestamp, or 0. |
 | `paused()` | Global pause state. |
 
@@ -95,30 +101,31 @@ A compromised operator can grief (debit falsely, freeze, pause) but cannot steal
 | Event | When |
 |---|---|
 | `Deposited(address subSolver, uint256 amount)` | Sub-solver's balance increased. |
-| `Debited(address subSolver, uint256 amount, bytes32 reason)` | Operator penalized a sub-solver. `reason` = tx hash (Track A), claim id (Track B), or `keccak256(subSolver)` (buffer clearing). |
+| `Debited(address subSolver, uint256 amount, uint256 shortfall, bytes32 reason)` | Escrow emits one event per successful debit. `amount` is what Escrow collected and `shortfall` is what it could not collect. Their sum is the requested amount. `reason` = transaction hash (Track A revert), order UID hash (non-settlement), claim ID (Track B), or `keccak256(subSolver)` (buffer clearing). |
 | `Withdrawn(address subSolver, uint256 amount)` | Sub-solver withdrew after cooldown. |
 | `Frozen(address subSolver)` | Address frozen (Track B investigation). |
 | `Unfrozen(address subSolver)` | Address unfrozen. |
 | `WithdrawalRequested(address subSolver)` | Withdrawal intent registered. |
 | `WithdrawalCancelled(address subSolver)` | Withdrawal aborted. |
 | `DebitsWithdrawn(address to, uint256 amount)` | Accumulated debits swept to Owner. |
-| `CooldownPeriodUpdated(uint256 oldPeriod, uint256 newPeriod)` | Cooldown changed. |
+| `CooldownPeriodUpdated(uint256 oldPeriod, uint256 newPeriod)` | Withdrawal cooldown changed. |
+| `TransferCooldownPeriodUpdated(uint256 oldPeriod, uint256 newPeriod)` | Transfer cooldown changed. |
+| `TransferRequested(address sender, address recipient, uint256 id, uint256 amount)` | The sender requested a transfer. No tokens moved. |
+| `TransferCancelled(address sender, uint256 id)` | The outgoing request was canceled. |
 | `Paused(address account)` / `Unpaused(address account)` | Global pause toggled. |
-| `Transfer` / `Approval` | Standard ERC20 (inherited). |
+| `Transfer` | Standard ERC-20 event. Escrow emits it on mint, burn, and transfer execution. |
 
 ### Transfer restrictions
 
-The token is deliberately transfer-restricted — it represents escrowed collateral, not a tradeable asset.
-
-| Condition | Transfer | Mint (deposit) | Burn (debit/withdrawal) |
+| Condition | Request or execute a transfer | Deposit | Execute withdrawal |
 |---|---|---|---|
-| Paused | blocked | allowed | no restriction |
-| Sender frozen | blocked | n/a | no restriction |
-| Receiver frozen | blocked | allowed | n/a |
-| Sender withdrawing | blocked | n/a | no restriction |
-| Receiver withdrawing | blocked | blocked | n/a |
+| Escrow paused | blocked | allowed | blocked |
+| Either transfer party frozen | blocked | allowed | blocked for the frozen account |
+| Either transfer party has a pending withdrawal | blocked | blocked for the withdrawing account | allowed after withdrawal cooldown |
 
-Transfers exist for **key rotation**: `transfer(newAddress, fullBalance)` moves collateral without the uncollateralized gap of a withdraw-and-redeposit cycle. Both `transfer` and `transferFrom` call `ensureDeployed` on the recipient.
+The sender must have enough collateral for the full amount at request and at execution. Execution requires the ID of the sender's current request.
+
+ERC-20 `transfer`, `transferFrom`, and `approve` calls revert. Use the [key rotation steps](guides/sub-solver-integration#key-rotation) to move collateral between accounts.
 
 ### How BYOS interacts with Escrow
 
@@ -148,8 +155,8 @@ Only callable when all gates pass:
 1. `msg.sender == GPv2Settlement` — must be within a settlement context.
 2. `tx.origin` holds `SUBMITTER_ROLE` on the Escrow — must be BYOS's submitter, not a rival solver replaying public calldata.
 3. `block.timestamp <= proposal.validUntil` — proposal not expired.
-4. `proposal.nonce` not previously used — replay protection.
-5. EIP-712 signature over `ProposalData + interactionsHash` is valid for `SUB_SOLVER` — verified via ECDSA `ecrecover` when `SUB_SOLVER` is an EOA, or via EIP-1271 `isValidSignature` when `SUB_SOLVER` is a contract — uses the executing instance's domain and proves the sub-solver consented to this route, token pair, and instance.
+4. `proposal.nonce` not previously executed or cancelled on this instance — replay protection and cancellation enforcement.
+5. EIP-712 signature over `ProposalData + interactionsHash` under this instance's domain is valid for `SUB_SOLVER` — verified via ECDSA `ecrecover` when `SUB_SOLVER` is an EOA, or via EIP-1271 `isValidSignature` when `SUB_SOLVER` is a contract — proves the sub-solver consented to this route, token pair, and instance.
 
 Then:
 1. Records `GPv2Settlement`'s current buy-token balance.
@@ -158,6 +165,10 @@ Then:
 4. Asserts the settlement's buy-token balance grew by at least `minBuyAmount`. Reverts if not.
 
 Emits `Executed(orderUidHash, delta, floor, ceiling)` where `floor` = `minBuyAmount` and `ceiling` = `quoteBuyAmount`.
+
+#### Nonce cancellation
+
+`cancelNonces(uint256[] _nonces)` permanently invalidates nonces. Only `SUB_SOLVER` can call it. Each available nonce is set in `noncesUsed` and emits `NonceCancelled`; used nonces are skipped. See [on-chain proposal cancellation](design-document#on-chain-proposal-cancellation).
 
 #### Residue claim
 
@@ -177,13 +188,14 @@ These exist for intermediate-token dust and stray transfers. Trade tokens are sw
 | `DOMAIN_SEPARATOR()` | Frozen EIP-712 domain hash with this instance as `verifyingContract`. |
 | `eip712Domain()` | ERC-5267 fields: BYOS, version 0.1, factory deployment-time chain ID, and this instance address; `fields = 0x0f`, no salt or extensions. |
 | `ESCROW()` | Escrow address (submitter registry). |
-| `noncesUsed(uint256)` | Whether a nonce has been consumed. |
+| `noncesUsed(uint256)` | Whether a nonce has been executed or cancelled on this instance. |
 
 ### Events
 
 | Event | When |
 |---|---|
 | `Executed(bytes32 orderUidHash, uint256 delta, uint256 floor, uint256 ceiling)` | Route executed. `delta` = actual buy-token balance growth; `floor` = signed `minBuyAmount`; `ceiling` = signed `quoteBuyAmount`. |
+| `NonceCancelled(uint256 nonce)` | A previously available nonce was explicitly cancelled; `nonce` is indexed. |
 | `ResidueClaimed(address token, uint256 amount, address recipient)` | Sub-solver claimed residue. |
 
 ### Errors
@@ -193,10 +205,10 @@ These exist for intermediate-token dust and stray transfers. Trade tokens are sw
 | `Trampoline_OnlySettlement()` | Caller is not `GPv2Settlement`. |
 | `Trampoline_UnauthorizedSubmitter()` | `tx.origin` does not hold `SUBMITTER_ROLE`. |
 | `Trampoline_ProposalExpired()` | `block.timestamp > validUntil`. |
-| `Trampoline_NonceAlreadyUsed()` | Nonce was consumed in a prior execution. |
+| `Trampoline_NonceAlreadyUsed()` | Nonce was consumed in a prior execution or explicitly cancelled. |
 | `Trampoline_InvalidSignature()` | Recovered signer is not `SUB_SOLVER`. |
 | `Trampoline_FloorNotMet(uint256 delta, uint256 floor)` | Route delivered less than the signed `minBuyAmount` floor. Settlement reverts entirely. |
-| `Trampoline_OnlySubSolver()` | `claimToken` / `claimTokens` caller is not the sub-solver. |
+| `Trampoline_OnlySubSolver()` | `cancelNonces` / `claimToken` / `claimTokens` caller is not the sub-solver. |
 | `Trampoline_EthClaimFailed()` | Native ETH transfer failed during `claimToken`. |
 
 ### How BYOS interacts with Trampoline
@@ -204,7 +216,7 @@ These exist for intermediate-token dust and stray transfers. Trade tokens are sw
 - **At simulation**: builds a full `settle()` call via `eth_estimateGas` that includes `trampoline.execute(...)`. Uses state overrides for `AnyoneAuthenticator` and `SUBMITTER_ROLE`.
 - **At settlement**: the driver's encoded calldata includes two interactions — `sellToken.transfer(trampoline, sellAmount)` followed by `trampoline.execute(proposal, route, ...)`. The Trampoline address is computed from the sub-solver address via CREATE2, never stored.
 - **At post-settlement accounting**: reads the `Executed` event from the settlement transaction receipt. When `minBuyAmount < quoteBuyAmount`, the `delta` and `ceiling` fields determine whether the sub-solver's escrow is debited or credited ([`#post-settlement-buffer-accounting`](design-document#post-settlement-buffer-accounting)).
-- **Never directly writes to Trampoline state.** All state changes happen within the `execute` call during settlement.
+- **Never directly writes to Trampoline state.** BYOS execution writes happen within `execute` during settlement; sub-solvers can independently invalidate nonces through `cancelNonces`.
 
 ## TrampolineFactory
 
@@ -262,7 +274,7 @@ Once BYOS settles a proposal, its signature and route are public calldata. The `
 
 ### Nonce-based replay protection
 
-Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Nonces are unordered — any `uint256` is valid as long as it hasn't been consumed. This provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce.
+Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Nonces are unordered — any `uint256` is valid as long as it hasn't been executed or cancelled on the instance. This provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce.
 
 ### Deposit-time Trampoline deployment
 

@@ -18,8 +18,10 @@ Deploy the contracts first. The contracts deployment produces two addresses — 
 
 ## Migrate to instance-scoped proposal domains
 
-The audit L1 remediation changes immutable contract bytecode and proposal domains. Deploy a new Escrow/factory generation and update the service and all sub-solvers together. Verify `factory.addressOf(subSolverAddress)` matches the intended deployed instance. Read `eip712Domain()` from the factory for API read/cancellation authentication and from the instance for proposal signing; compare the latter with `DOMAIN_SEPARATOR()`. Both report the factory's deployment-time chain ID. The factory has no domain hash getter.
+Instance-scoped domains need a new Escrow/factory generation. Update the service and all sub-solvers together:
 
-Require `subSolverAddress` on every proposal POST, including EOAs. Discard signatures created for the factory domain or an old instance and sign fresh proposals against the new instance. Update simulation/on-chain test artifacts and contract-derived signing vectors at the same time. Retiring the old generation requires revoking every `SUBMITTER_ROLE` holder on its Escrow; a replacement deployment alone does not revoke old signatures or remove old inventory allowances. Review and revoke old allowances during migration.
+1. Deploy the new generation. Check that `factory.addressOf(subSolverAddress)` gives the deployed instance, and that the instance's `eip712Domain()` matches its `DOMAIN_SEPARATOR()`.
+2. Update test artifacts and signing vectors. Discard old signatures and sign new proposals against the new instance.
+3. Revoke every `SUBMITTER_ROLE` holder on the old Escrow. A new deployment does not revoke old signatures or old instance allowances.
 
-After a chain-ID change, domains and CREATE2 addresses stay frozen. An unused, unexpired proposal may remain executable on both fork branches. Decide which deployment to operate on each branch and revoke submitters on generations being retired.
+After a fork, domains and CREATE2 addresses do not change. Decide which deployment to operate on each branch and revoke submitters on the others.
