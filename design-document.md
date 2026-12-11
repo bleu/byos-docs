@@ -504,7 +504,7 @@ it cannot overwrite a confirmed contradictory chain outcome.
 
 **Penalty eligibility requires evidence.** `settlementTxHash` identifies a confirmed settlement transaction. `penaltyTxHash` identifies an escrow debit. A driver cancellation supplies no cancellation transaction hash.
 
-Charge non-settlement only when durable start and abandonment notifications match the same auction and solution. Either arrival order is valid. The charge is 10% of the frozen `c_l`. A timeout or competitive loss alone is not chargeable. Revert debits require `SettlementReverted`, or a legacy null reason with a settlement hash. Never apply the revert debit to `DriverCancelled`.
+Charge non-settlement only when durable start and abandonment notifications match the same auction and solution. Either arrival order is valid. The charge is the frozen `c_l` plus the [cancellation gas allowance](#track-a). A timeout or competitive loss alone is not chargeable. Revert debits require `SettlementReverted`, or a legacy null reason with a settlement hash. Never apply the revert debit to `DriverCancelled`.
 
 A late confirmed outcome cancels an unsigned abandonment debit. If the debit is already signed or landed, preserve its evidence and require manual reconciliation. Do not issue a second debit or an automatic refund. Keep existing penalty hashes through corrections. Duplicate notifications have no extra effect; historical rows remain unchanged.
 
@@ -881,11 +881,9 @@ Routine, fast, provable.
 
 Track A is BYOS-unilateral. For mined reverts, the inputs are on-chain verifiable: the receipt, the gas cost, and the Trampoline CREATE2 address that identifies the sub-solver.
 
-**Non-settlement requires matching driver evidence.** Retain `settlementStarted` and a `cancelled`, `expired`, or `fail` notification for the same auction and solution. Charge the frozen `c_l` plus the cancellation gas allowance once. See [penalty eligibility and corrections](#states). This evidence depends on BYOS's internal records, an accepted trust assumption.
+**Non-settlement requires matching driver evidence.** Retain `settlementStarted` and a `cancelled`, `expired`, or `fail` notification for the same auction and solution. Charge once. See [penalty eligibility and corrections](#states). This evidence depends on BYOS's internal records, an accepted trust assumption.
 
-**Cancellation gas allowance.** Non-settlement debits add `25,000 × auctionGasPrice` to the frozen per-proposal `c_l`. `auctionGasPrice` is the bid's auction `effectiveGasPrice`, in native-token wei per gas. Freeze that price, the cap, the amount, and the policy version when the settlement attempt is first recorded. Missing or malformed financial snapshots require reconciliation; later auctions or retry-time prices cannot replace them. A zero gas price is valid and contributes no gas allowance.
-
-The fixed allowance approximates the driver's cancellation self-transfer cost. It does not reimburse an observed receipt and does not require proof that a cancellation transaction mined. The driver may use a different replacement gas price. Timeouts, competitive losses, and missing start evidence do not authorize a debit. Success or revert evidence supersedes an unsigned abandonment charge; conflicts with signed or landed debits require reconciliation.
+**Cancellation gas allowance.** A non-settlement debit is the frozen `c_l` plus `25,000 × auctionGasPrice`. `auctionGasPrice` is the bid's auction `effectiveGasPrice`, in wei per gas. The allowance approximates the driver's cancellation self-transfer cost; it does not need a mined cancellation receipt. Freeze the gas price, the cap, and the amount when the settlement attempt is first recorded. If a snapshot is missing or malformed, reconcile manually; do not use a later price. Success or revert evidence replaces an unsigned abandonment charge.
 
 **Infra failures are excluded.** A settlement that reverts because of BYOS's own orchestration — a trampoline missing after a deposit-transaction reorg, for instance — is BYOS's cost. The engine must distinguish "sub-solver route reverted" from "BYOS orchestration failed" before debiting.
 
