@@ -72,6 +72,10 @@ Processes Track A debits and post-settlement buffer accounting:
 4. After a Track A debit succeeds, set `proposals_log.penalty_tx_hash`. Keep the proposal status unchanged.
 5. Retry up to 10 times on transient failures, then park for operator investigation.
 
+Read the single `Debited(subSolver, amount, shortfall, reason)` event from the confirmed debit receipt. Record `amount` as what Escrow collected and use `shortfall` as the unpaid amount. A partial or zero collection is a successful debit. Do not retry the original amount because of a shortfall.
+
+To recover a shortfall for penalties the sender incurred before a transfer, trace collateral through completed `Transfer` events. For each recipient, cap the debit at the lesser of the remaining shortfall and the collateral traced to that recipient; Escrow does not enforce this cap. Reduce the remaining shortfall by each `Debited.amount`. BYOS covers the rest.
+
 ## Proposal lifecycle
 
 | State | Location | Cancellable? |

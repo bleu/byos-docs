@@ -34,6 +34,8 @@ You compute routes. BYOS bids them into CoW's auction under its own bonded solve
 
 When a settlement that carries your route fails on-chain, BYOS debits the cost from your escrow balance. **BYOS debits this amount without prior approval.** Read the terms in [`#penalties`](../design-document#penalties).
 
+**Received collateral carries penalty risk.** BYOS can debit Escrow tokens you receive for penalties the sender incurred before the transfer, up to the amount traced to you. See [collateral transfers](../design-document#collateral-transfers).
+
 **The floor and the bid.** The contract reverts if settlement receives less than `minBuyAmount`. BYOS scores and prices the proposal with `min(simulationBuyAmount, quoteBuyAmount)`, then applies the gas cut. A higher quote cannot increase the bid above simulated output.
 
 **Loose slippage (sell orders only).** Set `minBuyAmount < quoteBuyAmount` only if you accept the delivery gap. BYOS records `quoteBuyAmount − delivered`, converted to native token, in your buffer ledger. Over-delivery creates a credit that offsets future shortfalls but is never paid out. BYOS debits the full outstanding balance above `MIN_COLLATERAL / 5`. Monitor `GET /buffer-balance`; its current `threshold` field reports `MIN_COLLATERAL`, so divide it by five for the clearing threshold. Buy orders require equal min and quote amounts.
@@ -61,9 +63,11 @@ Withdrawal is not instant. It is all-or-nothing with a cooldown period. When you
 
 ### Key rotation
 
-To rotate keys, use the ERC20 `transfer` function to move your escrow balance to the new address. Do not withdraw and redeposit. A transfer prevents the gap where you have no collateral.
+1. From the sending address, call `requestTransfer(newAddress, amount)`. Read the request ID from the `TransferRequested` event.
+2. Wait for the transfer cooldown. Read its duration with `transferCooldownPeriod()`.
+3. Call `executeTransfer(sender, id)` from any address. The request fixes the recipient and amount. The new address does not need to send a transaction. Escrow deploys its Trampoline if necessary.
 
-The new address gets its own Trampoline instance. Your old proposals do not follow you. Your address serves three roles: proposal signer, escrow key, and CREATE2 salt ([`#proposal-schema`](../design-document#proposal-schema)).
+While the request is pending, the sender cannot submit new proposals and BYOS can still debit the sender. Existing proposals stay tied to the sending address. See [collateral transfers](../design-document#collateral-transfers) for all checks.
 
 ## 3. Find orders to route
 
