@@ -162,8 +162,11 @@ Then:
 1. Records `GPv2Settlement`'s current buy-token balance.
 2. Executes each interaction as `call(gas, target, value, calldata)`.
 3. Asserts the settlement's buy-token balance grew by at least `minBuyAmount`. Reverts if not.
+4. Reverts with `Trampoline_GasLimitExceeded` if the measured execute-body gas exceeds the signed `gasLimit`.
 
-Emits `Executed(orderUidHash, delta, floor, ceiling)` where `floor` = `minBuyAmount` and `ceiling` = `quoteBuyAmount`.
+Emits `Executed(orderUidHash, delta, floor, ceiling, gasUsed)` where `floor` = `minBuyAmount` and `ceiling` = `quoteBuyAmount`.
+
+See [signed execution gas budget](design-document#signed-execution-gas-budget) for what `gasUsed` measures.
 
 #### Nonce cancellation
 
@@ -201,7 +204,7 @@ These cover all remaining tokens, including trade tokens, working capital, inter
 
 | Event | When |
 |---|---|
-| `Executed(bytes32 orderUidHash, uint256 delta, uint256 floor, uint256 ceiling)` | Route executed. `delta` = actual buy-token balance growth; `floor` = signed `minBuyAmount`; `ceiling` = signed `quoteBuyAmount`. |
+| `Executed(bytes32 orderUidHash, uint256 delta, uint256 floor, uint256 ceiling, uint256 gasUsed)` | Route executed. `delta` = actual buy-token balance growth; `floor` = signed `minBuyAmount`; `ceiling` = signed `quoteBuyAmount`; `gasUsed` = measured execute-body gas, checked against the signed `gasLimit`. |
 | `NonceCancelled(uint256 nonce)` | A previously available nonce was explicitly cancelled; `nonce` is indexed. |
 | `TokenSwept(address token, uint256 amount)` | A signed self-call sent a nonzero ERC20 balance to settlement. |
 | `ResidueClaimed(address token, uint256 amount, address recipient)` | Sub-solver claimed residue. |
@@ -217,6 +220,7 @@ These cover all remaining tokens, including trade tokens, working capital, inter
 | `Trampoline_NonceAlreadyUsed()` | Nonce was consumed in a prior execution or explicitly cancelled. |
 | `Trampoline_InvalidSignature()` | Recovered signer is not `SUB_SOLVER`. |
 | `Trampoline_FloorNotMet(uint256 delta, uint256 floor)` | Route delivered less than the signed `minBuyAmount` floor. Settlement reverts entirely. |
+| `Trampoline_GasLimitExceeded(uint256 gasUsed, uint256 gasLimit)` | Measured execute-body gas exceeded the signed `gasLimit`. |
 | `Trampoline_OnlySubSolver()` | `cancelNonces` / `claimToken` / `claimTokens` caller is not the sub-solver. |
 | `Trampoline_EthClaimFailed()` | Native ETH transfer failed during `claimToken`. |
 

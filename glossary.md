@@ -69,3 +69,5 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 - **Residue** — tokens left on a sub-solver's Trampoline, such as unconsumed sell tokens, intermediate dust, and working capital. They belong to the sub-solver, which can reclaim them with `claimToken`/`claimTokens`. See [the design document](design-document#residue).
 
 - **Debit shortfall** — the portion of one requested escrow debit that available collateral could not cover, reported alongside actual collection in `Debited`. BYOS records this as a loss, not outstanding sub-solver debt. Distinct from a route's delivery gap recorded in the buffer ledger.
+
+- **`gasLimit`** — the sub-solver-signed maximum gas for the Trampoline `execute` body, measured before refunds and reported as `gasUsed` in `Executed`. It is separate from the full-settlement gas that the service uses for scoring and gas cuts. See [signed execution gas budget](design-document#signed-execution-gas-budget).

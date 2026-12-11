@@ -383,6 +383,7 @@ struct ProposalData {
     bytes32 interactionsHash;  // keccak256(abi.encode(interactions)) — the route
     uint256 validUntil;        // expiry timestamp
     uint256 nonce;             // unique salt for signature uniqueness
+    uint256 gasLimit;          // maximum measured execute-body gas, in gas units
 }
 ```
 
@@ -394,6 +395,20 @@ Eip712Domain {
     verifyingContract: <trampoline_instance_address>
 }
 ```
+
+### Signed execution gas budget
+
+`gasLimit` is a required positive `uint256`, sent as a decimal string in the API. It is the last field of `ProposalData`, after `nonce`. The sub-solver signs it; BYOS cannot change it.
+
+The Trampoline reads `gasleft()` at the start of the `execute` body and again after the floor check. The difference, before refunds, is `gasUsed`. It includes access control, signature verification, nonce storage, balance reads, and all route interactions. It excludes ABI decoding, the gas-limit check, the `Executed` event, and settlement work outside `execute`.
+
+If `gasUsed > gasLimit`, execution reverts with `Trampoline_GasLimitExceeded(gasUsed, gasLimit)` and all effects roll back. Otherwise `Executed(orderUidHash, delta, floor, ceiling, gasUsed)` reports the measurement.
+
+**This is a post-execution check, not a gas cap.** A route can spend more than its budget before the check, and an out-of-gas error can occur first. Gas spent before a revert is still charged. A per-call cap or a separate capped executor would add overhead to every execution. The driver already simulates the full settlement and submits it with an explicit transaction gas limit; verify that limit in the deployed driver configuration.
+
+**Choosing the budget.** Simulate with a high provisional limit, read `gasUsed` from the Trampoline's `Executed` log, and re-sign with `ceil(gasUsed * 110 / 100)`. Do not use full-settlement `call.gasUsed`. Simple clients can sign a fixed 1,000,000. The service still uses simulated full-settlement gas for scoring, gas cuts, and collateral, and receipt gas for actual costs.
+
+**Migration.** The new type hash and the new `Executed` layout need a new contract generation and new signatures. Decode historical four-field events with the legacy ABI. Keep historical proposals without a `gasLimit`; do not backfill one.
 
 **Amounts are raw pre-fee quotes.** `sellAmount` is the route's consumption; the fee wedge the user pays on top stays in the settlement and is never forwarded. `minBuyAmount` is the on-chain floor, enforced by the balance-delta check ([`#order-flow`](#order-flow)). `quoteBuyAmount` is the clearing-price commitment — the amount BYOS uses for scoring, gas-cut sizing, and settlement encoding. When both are equal, the behavior is a fixed-amount proposal. When `minBuyAmount` is lower, the sub-solver opts into loose slippage on sell orders ([`#order-flow`](#order-flow)). Disputes compare on-chain outcomes against the signed amounts after applying the driver's deterministic fee shift ([`#gas`](#gas)).
 
@@ -678,7 +693,7 @@ Because the order is real, the user has genuinely approved the vault relayer and
 
 The simulation does not model three calldata words: the encoder fixes the executed amount at the full order amount and the clearing prices at the raw proposal amounts, while the real transaction subtracts the gas cut and substitutes the driver's own per-trade prices, then applies protocol fees. The gas is the same — same tokens, same interactions, same trade, same storage touched — and the divergence is one-directional, since the real transaction pays the user less than the simulated one, never more. A proposal that simulates successfully therefore cannot fail the settlement's limit check because of the cut.
 
-**simulationBuyAmount and the effective clearing price.** `eth_simulateV1` returns the logs emitted during simulation. The Trampoline emits `Executed(_orderUidHash, _delta, _floor, _ceiling)` where `_delta` is the actual buy-token amount the route delivered to the settlement. This value is stored as `simulationBuyAmount` on the proposal. At `/solve` time, the effective clearing price is:
+**simulationBuyAmount and the effective clearing price.** `eth_simulateV1` returns the logs emitted during simulation. The Trampoline emits `Executed(_orderUidHash, _delta, _floor, _ceiling, _gasUsed)` where `_delta` is the actual buy-token amount the route delivered to the settlement. This value is stored as `simulationBuyAmount` on the proposal. At `/solve` time, the effective clearing price is:
 
 ```
 effectiveBuyAmount = min(simulationBuyAmount, quoteBuyAmount)

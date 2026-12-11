@@ -122,6 +122,10 @@ Use the auction's token addresses in your proposal. For a native buy, quote the 
 
 Do not add the order's own pre/post hooks to your route. BYOS includes them in simulation; the driver includes them at settlement. Orders with `flashloanHint` use BYOS's flash-loan router. Reject general Atomic Bundle orders with `wrappers`, and orders with non-ERC20 balance sources or destinations; BYOS rejects them as `UnsupportedOrder`. BYOS rejects same-asset orders, including native/wrapped-native pairs, as `NoSameAssetOrders`.
 
+### Execution gas budget
+
+Sign a positive `gasLimit` in every proposal. Simulate with a high provisional limit, read `gasUsed` from your Trampoline's `Executed` event, and re-sign with `ceil(gasUsed * 110 / 100)`. Do not use the whole-settlement `call.gasUsed`. If execution uses more than `gasLimit`, the settlement reverts. See [signed execution gas budget](../design-document#signed-execution-gas-budget).
+
 ### Headroom
 
 Leave headroom above the user's limit price. BYOS takes a [gas cut](../design-document#gas) from the trade. The CoW driver applies protocol and partner fees on top. If a route quotes exactly at the limit, BYOS skips it because the solution is not feasible.
@@ -141,7 +145,7 @@ Recover remaining tokens with `claimToken`. The signature commits to both calls.
 
 Sign proposals with your Trampoline's domain. Resolve your Trampoline with `factory.addressOf(subSolverAddress)` and read its domain with `eip712Domain()`. `verifyingContract` is your Trampoline, not the factory. Use the returned chain ID, not the RPC chain ID. `readByosDomain` and `signProposal` from `packages/common` do this. Verify hashes against the contract test vectors.
 
-Sign all nine `ProposalData` fields: `orderUidHash`, `sellToken`, `buyToken`, `sellAmount`, `minBuyAmount`, `quoteBuyAmount`, `interactionsHash`, `validUntil`, and `nonce`. `interactionsHash` commits to the exact route. Use a new nonce for each new proposal, and keep `validUntil` within the deployment limit.
+Sign all ten `ProposalData` fields: `orderUidHash`, `sellToken`, `buyToken`, `sellAmount`, `minBuyAmount`, `quoteBuyAmount`, `interactionsHash`, `validUntil`, `nonce`, and `gasLimit`. `interactionsHash` commits to the exact route. Use a new nonce for each new proposal, and keep `validUntil` within the deployment limit.
 
 ## 7. Submit and poll
 
