@@ -2,7 +2,7 @@
 
 This guide tells you how to go from zero to a settled proposal.
 
-Use this guide with the [OpenAPI document](https://github.com/bleu/byos-service-ts/blob/main/apps/byos/openapi.yml) and the contracts for your deployment. The [design document](../design-document) gives background. Its automatic-sweep model differs from the current TypeScript service contract dependency: your route must transfer output to settlement.
+Use this guide with the [OpenAPI document](https://github.com/bleu/byos-service-ts/blob/main/apps/byos/openapi.yml) and the contracts for your deployment. The [design document](../design-document) gives background.
 
 You need an address, collateral in the Escrow, and an EIP-712 signer. You do not need a CoW solver seat. Ask the BYOS operator for access if the deployment restricts proposal submission or auction forwarding.
 
@@ -88,9 +88,31 @@ A route is a list of raw calls. Each call has a target, a value, and calldata. Y
 
 ### Sandbox constraints
 
-BYOS transfers the signed `sellAmount` to your Trampoline before execution. Your calls execute as the Trampoline. Include the token approvals that your route needs, then deliver at least `minBuyAmount` to `GPv2Settlement`. Set the swap receiver to settlement or add an explicit transfer. The contract checks the settlement balance increase; it does not sweep trade tokens.
+BYOS transfers the signed `sellAmount` to your Trampoline before execution. Your calls execute as the Trampoline. Include the token approvals that your route needs, then deliver at least `minBuyAmount` to `GPv2Settlement`. Set the swap receiver to settlement, add an explicit transfer, or use the optional signed self-sweep below. The contract checks the settlement balance increase; it does not sweep automatically.
 
 Your instance cannot use settlement funds or other instances. Remaining tokens stay in your instance. Recover them with `claimToken`, and manage any approvals that can spend them.
+
+### Deliver a variable ERC20 output
+
+For instances supporting [contracts PR #50](https://github.com/bleu/byos-contracts/pull/50), append this interaction after the swap and include it before signing:
+
+```ts
+import { encodeFunctionData, parseAbi } from 'viem'
+
+const sweep = {
+  target: trampoline,
+  value: 0n,
+  callData: encodeFunctionData({
+    abi: parseAbi(['function sweepToken(address _token)']),
+    functionName: 'sweepToken',
+    args: [routeBuyToken],
+  }),
+}
+```
+
+The interaction loop makes an external self-call, satisfying `msg.sender == address(this)`. Direct calls from your account revert. The recipient is fixed to settlement and the amount is the entire execution-time balance, including existing residue and deposits after signing. Use a fixed transfer if you need to preserve inventory. Empty balances are skipped; transfer failures revert. Simulation and the signed floor remain authoritative for delivery.
+
+This is ERC20-only. For native buys, `routeBuyToken` is the wrapped native token used by the route; retain the auction's native `buyToken` in the proposal and let the driver unwrap. Existing immutable instances cannot use this helper; update factory/address/domain configuration for the new generation or keep explicit transfers.
 
 ### Native tokens and order hooks
 

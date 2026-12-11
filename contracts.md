@@ -22,7 +22,7 @@ flowchart TB
     F -->|CREATE2| T1 & T2 & T3
     S -->|calls execute| T1 & T2 & T3
     T1 & T2 & T3 -->|reads SUBMITTER_ROLE| E
-    T1 & T2 & T3 -->|sweeps tokens back| S
+    T1 & T2 & T3 -->|delivers signed output| S
 ```
 
 Each sub-solver gets exactly one Trampoline instance, deployed at a deterministic CREATE2 address derived from their address. The Escrow, factory, and EIP-712 domain form one deployment generation — a factory redeployment invalidates all outstanding proposal signatures.
@@ -130,7 +130,7 @@ Transfers exist for **key rotation**: `transfer(newAddress, fullBalance)` moves 
 
 ## Trampoline
 
-A per-sub-solver execution sandbox. Receives the sell token, runs the sub-solver's signed route, sweeps both trade tokens back to `GPv2Settlement`, and enforces the `minBuyAmount` floor via a balance-delta check. Holds **zero balance at rest** — a planted approval over an empty contract drains nothing.
+A per-sub-solver execution sandbox. Receives the sell token, runs the sub-solver's signed route, and enforces the `minBuyAmount` floor via a balance-delta check. The route delivers output directly or includes a signed self-call to `sweepToken`. Unswept tokens remain sub-solver-reclaimable residue; planted approvals expose only that instance's balance.
 
 ### Functions
 
@@ -154,10 +154,19 @@ Only callable when all gates pass:
 Then:
 1. Records `GPv2Settlement`'s current buy-token balance.
 2. Executes each interaction as `call(gas, target, value, calldata)`.
-3. Sweeps full remaining balance of both trade tokens back to `GPv2Settlement`.
-4. Asserts the settlement's buy-token balance grew by at least `minBuyAmount`. Reverts if not.
+3. Asserts the settlement's buy-token balance grew by at least `minBuyAmount`. Reverts if not.
 
 Emits `Executed(orderUidHash, delta, floor, ceiling)` where `floor` = `minBuyAmount` and `ceiling` = `quoteBuyAmount`.
+
+#### Optional signed token sweep
+
+```solidity
+function sweepToken(address _token) external;
+```
+
+Include an interaction targeting the instance itself, with zero native value and `sweepToken(token)` calldata. Only `msg.sender == address(this)` is allowed. External visibility supplies the selector for the interaction loop; an internal helper would need extra `execute` logic and a check even on routes that do not sweep.
+
+The helper transfers the full execution-time ERC20 balance to immutable `SETTLEMENT` using SafeERC20. It includes existing residue and later deposits. Empty balances produce no event; transfer failures revert. The floor checks the actual received balance. Native ETH and `BUY_ETH_ADDRESS` are unsupported. See [residue semantics and deployment compatibility](design-document#residue).
 
 #### Residue claim
 
@@ -166,7 +175,7 @@ Emits `Executed(orderUidHash, delta, floor, ceiling)` where `floor` = `minBuyAmo
 | `claimToken(address token, address recipient)` | Sub-solver only. Transfers full balance of `token` to `recipient`. Use `BUY_ETH_ADDRESS` for native ETH. |
 | `claimTokens(address[] tokens, address recipient)` | Batch claim. |
 
-These exist for intermediate-token dust and stray transfers. Trade tokens are swept by `execute` and never strand.
+These cover all remaining tokens, including trade tokens, working capital, intermediate dust, and stray transfers. Claim promptly because outstanding approvals and live signed routes can reach this balance.
 
 #### Views
 
@@ -183,12 +192,14 @@ These exist for intermediate-token dust and stray transfers. Trade tokens are sw
 | Event | When |
 |---|---|
 | `Executed(bytes32 orderUidHash, uint256 delta, uint256 floor, uint256 ceiling)` | Route executed. `delta` = actual buy-token balance growth; `floor` = signed `minBuyAmount`; `ceiling` = signed `quoteBuyAmount`. |
+| `TokenSwept(address token, uint256 amount)` | Nonzero full ERC20 balance sent to settlement by a signed self-call. |
 | `ResidueClaimed(address token, uint256 amount, address recipient)` | Sub-solver claimed residue. |
 
 ### Errors
 
 | Error | Cause |
 |---|---|
+| `Trampoline_OnlySelf()` | `sweepToken` caller is not the instance itself. |
 | `Trampoline_OnlySettlement()` | Caller is not `GPv2Settlement`. |
 | `Trampoline_UnauthorizedSubmitter()` | `tx.origin` does not hold `SUBMITTER_ROLE`. |
 | `Trampoline_ProposalExpired()` | `block.timestamp > validUntil`. |
