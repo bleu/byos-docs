@@ -30,11 +30,15 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 
 - **Proposal** — an EIP-712-signed message authorizing BYOS to attempt a settlement of a specific route, and consenting to the associated escrow risk. Immutable: amounts (`sellAmount`, `minBuyAmount`, `quoteBuyAmount`), interactions, expiry, nonce, and signature form one signed unit, so there is no update operation. One proposal commits to exactly one order. Field-level definition is in [the design document](design-document#proposal-schema); the wire shape is in `byos-service`'s [`crates/byos/openapi.yml`](https://github.com/bleu/byos-service/blob/main/crates/byos/openapi.yml).
 
+- **Nonce** — an unordered `uint256` chosen by the sub-solver. Successful execution or explicit cancellation permanently makes it unavailable on that Trampoline instance.
+
+- **On-chain proposal cancellation** — the sub-solver permanently invalidates nonces through its Trampoline, without BYOS. It blocks all proposals that use those nonces. See [the design document](design-document#on-chain-proposal-cancellation).
+
 - **Trampoline** — the contract that receives a route's `sellAmount`, executes the sub-solver's interactions as itself, sweeps both trade tokens back to `GPv2Settlement`, and enforces `minBuyAmount` as a floor. Confines sub-solver code to a fund-less context so it cannot reach settlement buffers or plant an exploitable approval. One immutable instance per sub-solver, at a deterministic CREATE2 address, deployed at escrow-deposit time. See [the design document](design-document#trampoline).
 
 - **Escrow** — a per-chain, native-token ERC20 contract holding sub-solver collateral keyed by sub-solver address. Tokens are minted 1:1 with deposited ETH and burned on withdrawal or debit; `balanceOf` is the single source of truth. The collateral at risk is the *only* sub-solver capital BYOS ever touches — trade capital flows atomically through `GPv2Settlement` into the Trampoline and back. See [the design document](design-document#escrow).
 
-- **Owner** — the secure wallet (multisig or Safe) that owns the Escrow. Receives debited funds, sets the operator, grants and revokes submitters, configures the cooldown. Ownership transfer is two-step.
+- **Owner** — the secure wallet (multisig or Safe) that owns the Escrow. Receives debited funds, sets the operator, grants and revokes submitters, and configures the withdrawal and transfer cooldowns. Ownership transfer is two-step.
 
 - **Operator** — an EOA held by the BYOS service for automated operations: debit, freeze, unfreeze, pause, unpause. Cannot withdraw funds or change configuration. A compromised operator can grief but not steal.
 
@@ -42,9 +46,11 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 
 - **Cooldown** — the waiting period between requesting and executing an escrow withdrawal. Withdrawal is all-or-nothing: requesting drops effective balance to zero immediately, so a sub-solver is offline for new proposals for the duration.
 
-- **Pause** — an operator-triggered global emergency brake blocking all ERC20 transfers and withdrawal executions. Deposits, debits, withdrawal requests and cancellations, and debit sweeps stay operational. The first response to detected malicious transfer activity; should be short-lived, minutes rather than hours.
+- **Transfer cooldown** — the minimum wait between requesting a [collateral transfer](design-document#collateral-transfers) and calling `executeTransfer(sender, id)`. Anyone can execute the request after the cooldown. During the wait, the operator can still debit the sender's collateral.
 
-- **Freeze** — the operator blocking withdrawal execution and ERC20 transfers, in both directions, for one sub-solver address while a Track B investigation is open. Does not affect effective balance. Deposits to a frozen address are allowed.
+- **Pause** — an operator-triggered global stop that blocks transfer requests, transfer execution, and withdrawal execution. Deposits, debits, withdrawal requests, request cancellations, and debit sweeps stay available. The first response to detected malicious transfer activity; should last minutes, not hours.
+
+- **Freeze** — an operator action that blocks withdrawal execution for one sub-solver address while a Track B investigation is open. It also blocks transfer requests and execution if the address is the sender or recipient. Freeze does not affect effective balance. Deposits to a frozen address are allowed.
 
 - **Debit (Track A)** — routine, provable recovery of `gas + c_l` from escrow when a winning settlement carrying a proposal reverts on-chain, misses its deadline, or is abandoned after winning. See [the design document](design-document#track-a).
 
@@ -58,7 +64,7 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 
 - **Gas cut** — what BYOS keeps back to cover submitting a settlement: exactly the estimated gas cost, in the order's sell token, on every solution it bids. Kept rather than reimbursed. Always on, no rate to configure. Say "gas cut", not "fee": the order's signed `feeAmount` is a different field and is zero on every live order, CoW's **protocol fee** and **network fee** are applied by the driver rather than by BYOS, and the percentage-of-`sellAmount` "BYOS fee" of early drafts never shipped. See [the design document](design-document#gas).
 
-- **`c_l`** — the deployment penalty cap for a proposal, calculated from its native sell value and collateral ratio, bounded by `MIN_COLLATERAL`, and frozen at auction attribution. A revert debit is `gas + c_l`; a non-settlement debit is 10% of `c_l`. See [collateral gates](design-document#collateral-gates-and-deployment-penalty-cap).
+- **`c_l`** — the deployment penalty cap for a proposal, calculated from its native sell value and collateral ratio, bounded by `MIN_COLLATERAL`, and frozen at auction attribution. A revert debit is `gas + c_l`; a non-settlement debit is `c_l + 25,000 × auctionGasPrice`. See [collateral gates](design-document#collateral-gates-and-deployment-penalty-cap).
 
 - **Residue** — a retired category for trade-token leftovers. Until 2026-07-22, route output above the signed floor and unconsumed sell tokens stranded in the Trampoline instance and were reclaimable by the sub-solver. `execute` now sweeps both trade tokens to `GPv2Settlement`, so that value is BYOS-owned settlement slippage. The Trampoline still has `claimToken`/`claimTokens` for non-trade-token strays (intermediate-token dust, mistaken transfers, airdrops). See [the design document](design-document#residue).
 

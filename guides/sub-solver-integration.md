@@ -32,11 +32,13 @@ Use [Staging deployments](../reference/deployments) for endpoints, contract addr
 
 You compute routes. BYOS bids them into CoW's auction under its own bonded solver seat. BYOS submits the settlement and takes the consequences from the protocol.
 
-When a settlement that carries your route fails on-chain, BYOS debits the cost from your escrow balance. **BYOS debits this amount without prior approval.** If collateral is insufficient, the Escrow collects the remaining balance and emits the actual collection and shortfall. BYOS absorbs the difference without tracking debt or charging that shortfall against a later deposit. An empty balance remains ineligible for new proposals. Read the terms in [`#penalties`](../design-document#penalties).
+When a settlement that carries your route fails on-chain, BYOS debits the cost from your escrow balance. **BYOS debits this amount without prior approval.** If your collateral is insufficient, BYOS collects what remains and absorbs the difference. It does not charge the difference against a later deposit. Read the terms in [`#penalties`](../design-document#penalties).
+
+**Received collateral carries penalty risk.** BYOS can debit Escrow tokens you receive for penalties the sender incurred before the transfer, up to the amount traced to you. See [collateral transfers](../design-document#collateral-transfers).
 
 **The floor and the bid.** The contract reverts if settlement receives less than `minBuyAmount`. BYOS scores and prices the proposal with `min(simulationBuyAmount, quoteBuyAmount)`, then applies the gas cut. A higher quote cannot increase the bid above simulated output.
 
-**Loose slippage (sell orders only).** Set `minBuyAmount < quoteBuyAmount` only if you accept the delivery gap. BYOS records `quoteBuyAmount − delivered`, converted to native token, in your buffer ledger. Over-delivery creates a credit that offsets future shortfalls but is never paid out. BYOS requests the full outstanding balance above `MIN_COLLATERAL / 5`. If collateral cannot cover it, the buffer batch closes after partial collection and BYOS absorbs the shortfall without carrying debt into later deposits. Monitor `GET /buffer-balance`; its current `threshold` field reports `MIN_COLLATERAL`, so divide it by five for the clearing threshold. Buy orders require equal min and quote amounts.
+**Loose slippage (sell orders only).** Set `minBuyAmount < quoteBuyAmount` only if you accept the delivery gap. BYOS records `quoteBuyAmount − delivered`, converted to native token, in your buffer ledger. Over-delivery creates a credit that offsets future shortfalls but is never paid out. BYOS requests the full outstanding balance above `MIN_COLLATERAL / 5`. Monitor `GET /buffer-balance`; its current `threshold` field reports `MIN_COLLATERAL`, so divide it by five for the clearing threshold. Buy orders require equal min and quote amounts.
 
 **Provider slippage.** Fynd and Binance use the provider's guaranteed minimum for both signed buy amounts. Their swap slippage settings do not create a min/quote gap. Their default provider tolerance is 50 bps, or 5 bps for configured correlated assets.
 
@@ -46,7 +48,7 @@ When a settlement that carries your route fails on-chain, BYOS debits the cost f
 
 Deposit native token into the [Escrow](../design-document#escrow) for your address. Any address can fund a sub-solver address. Only the sub-solver address can withdraw.
 
-The deposit deploys your Trampoline at a deterministic address. Resolve it with `TrampolineFactory.addressOf(yourAddress)`. More collateral also increases your API rate limit.
+The deposit deploys your Trampoline at a deterministic address. Resolve it with `TrampolineFactory.addressOf(yourAddress)`. Wait until the deployment is finalized before you submit proposals. Until then, BYOS rejects proposals with `TrampolineNotFinalized`. More collateral also increases your API rate limit.
 
 Keep enough effective balance for both collateral checks:
 
@@ -61,9 +63,11 @@ Withdrawal is not instant. It is all-or-nothing with a cooldown period. When you
 
 ### Key rotation
 
-To rotate keys, use the ERC20 `transfer` function to move your escrow balance to the new address. Do not withdraw and redeposit. A transfer prevents the gap where you have no collateral.
+1. From the sending address, call `requestTransfer(newAddress, amount)`. Read the request ID from the `TransferRequested` event.
+2. Wait for the transfer cooldown. Read its duration with `transferCooldownPeriod()`.
+3. Call `executeTransfer(sender, id)` from any address. The request fixes the recipient and amount. The new address does not need to send a transaction. Escrow deploys its Trampoline if necessary.
 
-The new address gets its own Trampoline instance. Your old proposals do not follow you. Your address serves three roles: proposal signer, escrow key, and CREATE2 salt ([`#proposal-schema`](../design-document#proposal-schema)).
+While the request is pending, the sender cannot submit new proposals and BYOS can still debit the sender. Existing proposals stay tied to the sending address. See [collateral transfers](../design-document#collateral-transfers) for all checks.
 
 ## 3. Find orders to route
 
@@ -96,7 +100,7 @@ Your instance cannot use settlement funds or other instances. Remaining tokens s
 
 Use the auction's token addresses in your proposal. For a native buy, quote the wrapped native token at the provider and deliver it to settlement; keep the auction's `buyToken` in the signed proposal. BYOS restores the user's signed order for simulation, and the driver handles native payout. Do not add a second unwrap.
 
-Do not add the order's own pre/post hooks to your route. BYOS includes them in simulation; the driver includes them at settlement. Orders with `flashloanHint` use BYOS's flash-loan router. Reject general Atomic Bundle orders with `wrappers`, and orders with non-ERC20 balance sources or destinations; BYOS rejects them as `UnsupportedOrder`.
+Do not add the order's own pre/post hooks to your route. BYOS includes them in simulation; the driver includes them at settlement. Orders with `flashloanHint` use BYOS's flash-loan router. Reject general Atomic Bundle orders with `wrappers`, and orders with non-ERC20 balance sources or destinations; BYOS rejects them as `UnsupportedOrder`. BYOS rejects same-asset orders, including native/wrapped-native pairs, as `NoSameAssetOrders`.
 
 ### Headroom
 
@@ -155,6 +159,8 @@ Run a loop: quote, sign, submit, poll, resubmit. This loop is the intended opera
 
 To replace a route, cancel the earlier candidate and submit a new proposal with a new nonce. A new submission does not cancel an earlier candidate.
 
+To cancel on-chain, call `cancelNonces` on your Trampoline from your sub-solver address. This also blocks proposals already sent to the driver. If a settlement reverts because of the cancellation, the normal Track A debit applies. See [on-chain cancellation](../design-document#on-chain-proposal-cancellation).
+
 ## 8. Error handling
 
 | What happened | Cost | Action |
@@ -172,7 +178,7 @@ To replace a route, cancel the earlier candidate and submit a new proposal with 
 | `SolverOutbid` | None | The submitted proposal was lost to an external solver (on-chain Trade event found). Resubmit or move to the next order. |
 | `Lost/UnknownOutput` | None (provisional) | The outcome worker found no driver outcome within the window and no on-chain trade. May be corrected by a late driver notification. |
 | Settlement reverted on-chain | [Track A](../design-document#track-a) debit | BYOS debits your escrow immediately. You have a 72-hour dispute window. |
-| Settlement started, then abandoned | 10% of frozen `c_l`, once | Debit requires matching driver start and abandonment evidence. You have a 72-hour dispute window. |
+| Settlement started, then abandoned | Frozen `c_l` + 25,000 gas at the auction gas price, once | Debit requires matching driver start and abandonment evidence. You have a 72-hour dispute window. |
 <!-- | CoW raised an EBBO or fairness claim | [Track B](../design-document#track-b) passthrough | BYOS freezes your balance and sends you the certificate and evidence. | -->
 
 ### Rate limits: `429` and `503`
@@ -213,7 +219,7 @@ Fynd and Binance currently submit sell orders only. Use the [OpenAPI document](h
 
 Before you go live, make sure that:
 
-- [ ] You funded the Escrow above the minimum. A deposit also deploys your Trampoline.
+- [ ] You funded the Escrow above the minimum and your Trampoline deployment has finalized.
 - [ ] You verified your EIP-712 hashes against the contract's test vectors (not your own derivation). The struct has nine fields.
 - [ ] Your domain configuration points to the correct chain and contracts generation.
 - [ ] Your `validUntil` value is within the ingestion cap.

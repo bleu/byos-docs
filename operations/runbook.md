@@ -169,11 +169,10 @@ has been imported; do not interpret null as zero or backfill full collection.
 Signed transaction bytes, source keys, retry state, and frozen penalty amounts are
 preserved. Existing audit payloads remain unchanged.
 
-New operations record receipt-derived collection and loss before completion. A
-successful capped debit is complete even when `shortfall > 0`; do not resume it
-or collect the difference from a later top-up. Buffer clearing closes the batch
-and records the loss, rather than leaving a debt behind. Zero-balance failures
-retain their existing retry/reconciliation handling.
+New operations record the collected amount and shortfall from the receipt before
+completion. A debit with `shortfall > 0`, including a zero collection from an
+empty balance, is complete; do not resume it or collect the difference after a
+top-up. Buffer clearing closes the batch and records the loss.
 
 The dashboard's debit shortfall total sums recorded shortfalls across revert,
 non-settlement, and buffer debits for the selected period and sub-solver. Older
