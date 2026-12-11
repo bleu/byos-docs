@@ -158,7 +158,7 @@ Then:
 4. Asserts the settlement's buy-token balance grew by at least `minBuyAmount`. Reverts if not.
 5. Reverts if measured execute-body gas exceeds signed `gasLimit`; all effects and nonce consumption roll back.
 
-Emits `Executed(orderUidHash, delta, floor, ceiling)` where `floor` = `minBuyAmount` and `ceiling` = `quoteBuyAmount`.
+Emits `Executed(orderUidHash, delta, floor, ceiling, gasUsed)` where `floor` = `minBuyAmount` and `ceiling` = `quoteBuyAmount`.
 
 Gas measurement includes the body through the floor check, before refunds, and excludes the final check/event and surrounding settlement. See [signed execution gas budget](design-document#signed-execution-gas-budget) for exact boundaries and migration.
 
@@ -185,7 +185,7 @@ These recover unconsumed trade tokens, intermediate-token dust and stray transfe
 
 | Event | When |
 |---|---|
-| `Executed(bytes32 orderUidHash, uint256 delta, uint256 floor, uint256 ceiling)` | Route executed. `delta` = actual buy-token balance growth; `floor` = signed `minBuyAmount`; `ceiling` = signed `quoteBuyAmount`. |
+| `Executed(bytes32 orderUidHash, uint256 delta, uint256 floor, uint256 ceiling, uint256 gasUsed)` | Route executed. `delta` = actual buy-token balance growth; `floor` = signed `minBuyAmount`; `ceiling` = signed `quoteBuyAmount`; `gasUsed` = pre-refund execute-body consumption checked against the signed limit. |
 | `ResidueClaimed(address token, uint256 amount, address recipient)` | Sub-solver claimed residue. |
 
 ### Errors

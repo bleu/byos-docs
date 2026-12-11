@@ -159,7 +159,10 @@ candidate selection, execute encoding and permanent history. Store it as TEXT in
 both proposal tables; historical rows remain NULL. Never execute a historical
 signature against the new generation. API responses expose NULL for those rows.
 
-Decode `Executed(orderUidHash, delta, floor, ceiling)` for both generations.
+Decode `Executed(orderUidHash, delta, floor, ceiling, gasUsed)` for the new
+generation and retain the four-field legacy ABI for historical receipts. Sub-solver
+clients derive their signed budget from the simulated event's `gasUsed` with a 10%
+buffer, rounded up; do not substitute full-settlement `call.gasUsed`.
 Match emitter and signed amount terms when reading receipts; the event does not
 include gas usage or the signed limit. Historical receipt processing retains its
 factory configuration. Simulated full-settlement `gasUsed` continues to drive

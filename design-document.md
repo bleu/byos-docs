@@ -398,31 +398,51 @@ excludes dispatch and ABI decoding before the body, the final gas-limit comparis
 
 Execution reverts with `Trampoline_GasLimitExceeded(gasUsed, gasLimit)` when the
 measured value exceeds the signed ceiling; equality passes. The revert rolls back
-all route effects and nonce consumption. `Executed` retains its four fields
-(`orderUidHash`, `delta`, `floor`, `ceiling`); gas usage and the signed limit are not
-emitted. The signed limit is available in calldata, and the measured value is
-available in the over-budget revert. No event survives a reverted settlement.
+all route effects and nonce consumption. Successful execution emits
+`Executed(orderUidHash, delta, floor, ceiling, gasUsed)`. `gasUsed` is the exact
+pre-refund execute-body measurement compared with the signed ceiling, with the
+exclusions above. The signed limit remains in calldata. Over-budget reverts report
+both values; no event survives a reverted settlement.
 
 This is a success condition, not a hard gas-forwarding cap. A route can spend more
 than its budget before the comparison, and out-of-gas can prevent the custom error.
 It does not prove that BYOS supplied sufficient transaction gas, cap transaction
 costs or change Track A debit policy.
 
+**Why check after execution?** A separate gas-capped executor would add an external
+call boundary, calldata copying, dispatch and failure handling to every execution.
+Per-call remaining-budget enforcement would also add bookkeeping around route
+calls and ERC-1271 verification. BYOS keeps the existing post-execution check to
+avoid that overhead. The driver already simulates the full settlement, submits it
+with an explicit transaction gas limit, and re-simulates candidates as blocks
+change. In the reviewed driver, that limit is the minimum of twice the settlement
+gas estimate, half the block gas limit and the configured per-transaction cap.
+This policy is separate from the sub-solver's signed limit; verify the deployed
+driver configuration at rollout. An execution can still spend above its signed
+limit before reverting, up to the transaction's remaining allowance. Gas already
+spent is charged even when state changes roll back. Collateral admission and
+failure accounting must account for that exposure; telemetry is not a hard cap.
+
 The service continues using simulated full-settlement gas for scoring, gas-cut
 sizing and collateral admission, and receipt gas for actual transaction costs.
 These quantities must not be replaced by the signed ceiling or execute-body measurement.
-Sub-solvers should simulate and add headroom for state and warm/cold-access changes;
-a provider's route estimate may cover a different scope. Clients can use
-execute-body traces or the measured usage from a simulated over-budget revert,
-then sign measured usage plus headroom, for example 20% and 30,000 gas. Simpler
-clients can use an explicit 1,000,000-gas budget. BYOS cannot adjust the signed value.
+Sub-solvers should simulate with a generous provisional signed limit, read `gasUsed`
+from the expected Trampoline's `Executed` log in `eth_simulateV1` (or the trace
+fallback), and then re-sign the final proposal with `ceil(gasUsed * 110 / 100)`.
+The 10% buffer covers execution variance; it does not guarantee inclusion or
+success. Match the emitter, order UID hash and signed amounts, and reject missing,
+duplicate or invalid measurements. This event measurement is before refunds, so
+no refund adjustment or full-settlement overhead is added to this budget.
+Simpler clients can use an explicit 1,000,000-gas budget. BYOS independently
+validates the final signed proposal and cannot adjust the signed value.
 
-Changing the tuple and type hash is a breaking contract generation; the event
-signature is unchanged.
+Changing the tuple/type hash and appending `gasUsed` to `Executed` are breaking
+contract-generation changes. The new event has a different topic and data layout;
+historical four-field events require the legacy ABI.
 Existing immutable instances cannot adopt it. Rollout requires a new Escrow/factory/
 Trampoline generation and fresh proposal signatures; the factory address separates
 EIP-712 domains even if the domain version remains `0.1`. Preserve historical
-proposals with an absent gas limit and continue decoding the four-field event;
+proposals with an absent gas limit and decode their events with the legacy ABI;
 never fabricate or backfill a signed limit for them. Drain old submissions and
 retain their generation configuration for receipt reconciliation before cutover.
 
@@ -683,7 +703,7 @@ Because the order is real, the user has genuinely approved the vault relayer and
 
 The simulation does not model three calldata words: the encoder fixes the executed amount at the full order amount and the clearing prices at the raw proposal amounts, while the real transaction subtracts the gas cut and substitutes the driver's own per-trade prices, then applies protocol fees. The gas is the same — same tokens, same interactions, same trade, same storage touched — and the divergence is one-directional, since the real transaction pays the user less than the simulated one, never more. A proposal that simulates successfully therefore cannot fail the settlement's limit check because of the cut.
 
-**simulationBuyAmount and the effective clearing price.** `eth_simulateV1` returns the logs emitted during simulation. The Trampoline emits `Executed(_orderUidHash, _delta, _floor, _ceiling)` where `_delta` is the actual buy-token amount the route delivered to the settlement. This value is stored as `simulationBuyAmount` on the proposal. At `/solve` time, the effective clearing price is:
+**simulationBuyAmount and the effective clearing price.** `eth_simulateV1` returns the logs emitted during simulation. The Trampoline emits `Executed(_orderUidHash, _delta, _floor, _ceiling, _gasUsed)` where `_delta` is the actual buy-token amount the route delivered to the settlement. This value is stored as `simulationBuyAmount` on the proposal. At `/solve` time, the effective clearing price is:
 
 ```
 effectiveBuyAmount = min(simulationBuyAmount, quoteBuyAmount)

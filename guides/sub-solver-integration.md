@@ -101,11 +101,13 @@ Do not add the order's own pre/post hooks to your route. BYOS includes them in s
 ### Execution gas budget
 
 Include a positive `gasLimit` decimal string in every proposal and sign it as the
-last `ProposalData` field, after `nonce`. Simulate the complete `execute` call
-and estimate the execute-body measurement from a trace or the usage reported by a
-simulated `Trampoline_GasLimitExceeded` revert. Add headroom, for example 20% and
-30,000 gas, then re-sign the final amounts and budget together; BYOS cannot alter
-them. `Executed` does not include gas usage or the limit.
+last `ProposalData` field, after `nonce`. Simulate with a generous provisional
+signed limit and read `gasUsed` from the expected Trampoline's
+`Executed(orderUidHash, delta, floor, ceiling, gasUsed)` log. Set the final limit to
+`ceil(gasUsed * 110 / 100)` (10% headroom), then re-sign the final amounts and budget
+together; BYOS cannot alter them. Match the emitter and proposal terms. The event
+measures execute-body gas before refunds, not whole-settlement `call.gasUsed`.
+The buffer allows for variance and does not guarantee success.
 
 This limit covers the measured execute body, including signature verification and
 nonce storage. It does not include the surrounding settlement or represent a fee
