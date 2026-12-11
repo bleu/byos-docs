@@ -34,7 +34,7 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 
 - **On-chain proposal cancellation** — the sub-solver permanently invalidates nonces through its Trampoline, without BYOS. It blocks all proposals that use those nonces. See [the design document](design-document#on-chain-proposal-cancellation).
 
-- **Trampoline** — the contract that receives a route's `sellAmount`, executes the sub-solver's interactions as itself, sweeps both trade tokens back to `GPv2Settlement`, and enforces `minBuyAmount` as a floor. Confines sub-solver code to a fund-less context so it cannot reach settlement buffers or plant an exploitable approval. One immutable instance per sub-solver, at a deterministic CREATE2 address, deployed at escrow-deposit time. See [the design document](design-document#trampoline).
+- **Trampoline** — the per-sub-solver contract that receives `sellAmount`, executes the signed interactions as itself, and enforces `minBuyAmount` as a floor on settlement's buy-token balance growth. Routes deliver output directly or through an optional signed self-call to `sweepToken`. Unswept tokens are reclaimable residue. One immutable instance per sub-solver at a deterministic CREATE2 address. See [the design document](design-document#trampoline).
 
 - **Escrow** — a per-chain, native-token ERC20 contract holding sub-solver collateral keyed by sub-solver address. Tokens are minted 1:1 with deposited ETH and burned on withdrawal or debit; `balanceOf` is the single source of truth. The collateral at risk is the *only* sub-solver capital BYOS ever touches — trade capital flows atomically through `GPv2Settlement` into the Trampoline and back. See [the design document](design-document#escrow).
 
@@ -66,6 +66,6 @@ The core economic framing. Everything about escrow, penalties, and gatekeeping f
 
 - **`c_l`** — the deployment penalty cap for a proposal, calculated from its native sell value and collateral ratio, bounded by `MIN_COLLATERAL`, and frozen at auction attribution. A revert debit is `gas + c_l`; a non-settlement debit is `c_l + 25,000 × auctionGasPrice`. See [collateral gates](design-document#collateral-gates-and-deployment-penalty-cap).
 
-- **Residue** — a retired category for trade-token leftovers. Until 2026-07-22, route output above the signed floor and unconsumed sell tokens stranded in the Trampoline instance and were reclaimable by the sub-solver. `execute` now sweeps both trade tokens to `GPv2Settlement`, so that value is BYOS-owned settlement slippage. The Trampoline still has `claimToken`/`claimTokens` for non-trade-token strays (intermediate-token dust, mistaken transfers, airdrops). See [the design document](design-document#residue).
+- **Residue** — tokens left on a sub-solver's Trampoline, such as unconsumed sell tokens, intermediate dust, and working capital. They belong to the sub-solver, which can reclaim them with `claimToken`/`claimTokens`. See [the design document](design-document#residue).
 
 - **Debit shortfall** — the portion of one requested escrow debit that available collateral could not cover, reported alongside actual collection in `Debited`. BYOS records this as a loss, not outstanding sub-solver debt. Distinct from a route's delivery gap recorded in the buffer ledger.

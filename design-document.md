@@ -78,7 +78,7 @@ An external router that can find good routes has no way to participate without a
 | **Transaction submission** | Not involved | Responsible (via CoW driver) |
 | **Scoring and auction bidding** | Not involved | Responsible |
 | **Revenue from own venue fees** | Keeps any fees their route earns at the DEX level (e.g., LP fees on a pool they operate) | Not involved |
-| **In-route surplus capture** | May capture surplus inside the route before the sweep ([details](#residue)) | Keeps uncaptured surplus as settlement slippage |
+| **Surplus and residue** | May retain unswept tokens as reclaimable residue ([details](#residue)) | Keeps output delivered above the floor as settlement slippage |
 | **Gas cut** | Not charged directly | Retains the estimated gas cost on every settled trade ([details](#gas)) |
 | **CoW solver rewards** | None in v1 — no reward pass-through | Retains 100% of CoW rewards earned under its bonded solver seat |
 | **Escrow risk** | Bears Track A (revert) and Track B (EBBO) penalties | Absorbs shortfall when escrow is insufficient |
@@ -87,7 +87,7 @@ An external router that can find good routes has no way to participate without a
 
 Three components carry that:
 
-1. **Contracts** — an **Escrow** holding sub-solver collateral, and a per-sub-solver **Trampoline** that executes routes in a fund-less sandbox. Immutable, no proxies, no upgrade keys.
+1. **Contracts** — an **Escrow** holding sub-solver collateral, and a per-sub-solver **Trampoline** that executes routes in a per-sub-solver sandbox. Immutable, no proxies, no upgrade keys.
 2. **Service** — a proposal API where sub-solvers submit signed routes, a solver engine answering the CoW driver's `/solve`, and background workers for validation, settlement outcomes, and escrow operations.
 3. **Policy** — the penalty schedule and attribution model that lets BYOS recover from a sub-solver what CoW charges BYOS.
 
@@ -105,17 +105,17 @@ Actors:
 
 - **BYOS driver** — builds and submits the settlement, authoring the funding transfer and the `execute` call. Run by the CoW core team.
 - **`GPv2Settlement`** — CoW's settlement contract. Holds funds; runs intra-interactions as itself.
-- **Trampoline** — the sub-solver's instance. Fund-less at rest, with no allowance over the settlement.
+- **Trampoline** — the sub-solver's instance. May hold reclaimable residue, with no allowance over the settlement.
 - **Route venues** — the DEXes the route hits.
 - **Sub-solver** — signs the route offline (EIP-712), never executes on-chain.
 
 The funding transfer and `execute` are separate interactions because they run in different `msg.sender` contexts. The transfer-in runs as the settlement, which owns the funds; the route runs as the Trampoline. That split keeps the route from ever holding the settlement's spend authority.
 
-Inside `execute`, the instance records the settlement's buy-token balance, runs the sub-solver's route, sweeps its own full remaining balance of both trade tokens to the settlement, and reverts unless the settlement's buy-token balance grew by at least `minBuyAmount` — the signed floor. The sweep and the check are Trampoline contract code; the sub-solver supplies only the route.
+Inside `execute`, the instance records the settlement's buy-token balance, runs the sub-solver's signed route, and reverts unless the settlement's buy-token balance grew by at least `minBuyAmount` — the signed floor. The route delivers output directly to settlement or includes an optional signed self-call to `sweepToken`. There is no automatic sweep.
 
 ### Happy path
 
-The route produces at least `minBuyAmount` of buy token. The sweep pushes everything the instance holds back to the settlement, the delta check passes, the settlement pays the user, and BYOS's buffer nets to zero. Anything above the floor is not stranded and not sub-solver property: it sits in the settlement as BYOS-owned slippage, returned by CoW's weekly accounting.
+The route delivers at least `minBuyAmount` of buy token to settlement, the delta check passes, the settlement pays the user, and BYOS's buffer nets to zero. Output delivered above the floor sits in settlement as BYOS-owned slippage, returned by CoW's weekly accounting. Unswept tokens remain in the instance as sub-solver-reclaimable residue.
 
 ```mermaid
 sequenceDiagram
@@ -134,6 +134,8 @@ sequenceDiagram
     T->>T: record Settlement's buyToken balance (from proposal)
     T->>R: run route interactions
     R-->>T: buyToken produced (>= minBuyAmount)
+    T->>T: signed self-call sweepToken(buyToken)
+    T->>S: transfer full buyToken balance
     T->>T: assert Settlement buyToken delta >= minBuyAmount
     S->>S: transferToAccounts pays the user
     S-->>D: settle() succeeds
@@ -160,6 +162,8 @@ sequenceDiagram
     T->>T: record Settlement's buyToken balance (from proposal)
     T->>R: run route interactions
     R-->>T: buyToken produced (< minBuyAmount)
+    T->>T: signed self-call sweepToken(buyToken)
+    T->>S: transfer full buyToken balance
     T--xT: delta check fails: balance grew less than minBuyAmount
     S--xD: settle() reverts, no state change
     Note over D: buffer never net-drained,<br/>sub-solver eats the Track A debit
@@ -167,7 +171,7 @@ sequenceDiagram
 
 ### Buy orders
 
-Same mechanism, different slack. A buy order fixes the user's output, so the input is over-provisioned: the full signed `sellAmount` is pushed in, the route consumes only what it needs, and the sweep returns the unconsumed sell token to the settlement along with the output. The delta check is identical — the settlement's buy-token balance must grow by at least the floor. For a buy order, `minBuyAmount` must equal `quoteBuyAmount` and must equal `order.buyAmount`.
+Same mechanism, different slack. A buy order fixes the user's output, so the input is over-provisioned: the full signed `sellAmount` is pushed in and the route consumes only what it needs. The route delivers buy-token output to settlement; unconsumed sell tokens remain reclaimable unless the signed route explicitly returns them. The delta check is identical — the settlement's buy-token balance must grow by at least the floor. For a buy order, `minBuyAmount` must equal `quoteBuyAmount` and must equal `order.buyAmount`.
 
 ```mermaid
 sequenceDiagram
@@ -183,18 +187,20 @@ sequenceDiagram
     S->>T: execute(proposal, route, signature)
     T->>R: run route: consumes part of the input
     R-->>T: buyToken produced (>= minBuyAmount)
+    T->>T: signed self-call sweepToken(buyToken)
+    T->>S: transfer full buyToken balance
     T->>T: assert Settlement buyToken delta >= minBuyAmount
     S->>S: transferToAccounts pays the user exactly buyAmount
     S-->>D: settle() succeeds
 ```
 
-Nothing above is specific to an order kind. For either kind the instance receives the signed `sellAmount`, runs the route, sweeps both trade tokens, and `execute` asserts the same buy-token delta floor. What changes is which amount the user fixed, and therefore where the slack shows up:
+Nothing above is specific to an order kind. For either kind the instance receives the signed `sellAmount`, runs the route, delivers output as authorized by the signed interactions, and `execute` asserts the same buy-token delta floor. What changes is which amount the user fixed, and therefore where the slack shows up:
 
 | | Sell order | Buy order |
 |---|---|---|
 | User fixes | `sellAmount`; the route normally consumes all of it | `buyAmount`, the exact amount owed to the user |
 | Floor means | the minimum output the sub-solver commits to deliver | at least the user's exact `buyAmount` (`minBuyAmount == quoteBuyAmount`) |
-| Typical leftover | buy-token over-delivery above the floor | unconsumed sell token, returned by the sweep |
+| Typical leftover | buy-token over-delivery above the floor | unconsumed sell token, reclaimable unless explicitly returned |
 
 BYOS does not admit same-asset orders, including same-token hook orders. The delta floor does not make them safe: the driver's clearing prices are keyed by token, so they cannot give one asset independent sell and buy prices, and the payout can exceed the route output and consume settlement buffers. The service rejects them with `NoSameAssetOrders` before simulation ([envelope check](#simulation)). This is a service rule; the Trampoline still accepts equal token addresses.
 
@@ -226,24 +232,24 @@ Where the fee wedge sits for each order kind, with worked numbers, is in [`refer
 
 **One Trampoline instance per sub-solver address.** Instances live at a deterministic CREATE2 address keyed by the proposal's declared and signature-verified sub-solver address. Counterfactual, no registry, no governance step: the address is computed, not tracked.
 
-A Trampoline is needed at all because in `GPv2Settlement.settle`, every interaction executes as a bare `call` from the settlement contract. `msg.sender` is `GPv2Settlement`, which holds all buffers and can be made to grant any approval; the only target it hard-blocks is the vault relayer. Permissionless sub-solver code must never run in that context. The Trampoline re-runs the interactions as itself, in a fund-less context.
+A Trampoline is needed at all because in `GPv2Settlement.settle`, every interaction executes as a bare `call` from the settlement contract. `msg.sender` is `GPv2Settlement`, which holds all buffers and can be made to grant any approval; the only target it hard-blocks is the vault relayer. Permissionless sub-solver code must never run in that context. The Trampoline re-runs the interactions as itself, within its own per-sub-solver balance and allowances.
 
-Containment is structural, not filtered. A recognize-and-block approve filter cannot carry the boundary, because "grant an allowance" has shapes a filter misses — `Permit2.approve` uses a different target and selector yet still grants a drainable allowance on a real token. What a sub-solver cannot get around is a contract that holds no funds and where each sub-solver reaches only its own instance.
+Containment is structural, not filtered. A recognize-and-block approve filter cannot carry the boundary, because "grant an allowance" has shapes a filter misses — `Permit2.approve` uses a different target and selector yet still grants a drainable allowance on a real token. Each sub-solver reaches only its own instance and cannot acquire settlement authority through it.
 
-Topology governs what happens to persistent state. Because the Trampoline runs sub-solver-authored calls as itself, it grants ERC-20 approvals to sub-solver-chosen targets and may retain dust. An exploit needs both a planted approval and a resting balance, and an approval over an empty contract drains nothing.
+Topology governs what happens to persistent state. The Trampoline grants ERC20 approvals to sub-solver-chosen targets and may retain residue. A planted approval exposes that sub-solver's own remaining balance; per-instance isolation prevents it from reaching another sub-solver's balance.
 
-**The instance ends every settlement holding none of the trade tokens.** That post-condition is the leak-prevention control, and it is enforced by contract code:
+The settlement flow is:
 
 1. `GPv2Settlement` transfers exactly `sellAmount` of `sellToken` into the instance.
-2. The instance runs the sub-solver interactions.
-3. The instance sweeps its full remaining balance of both trade tokens back to `GPv2Settlement`.
-4. `execute` reverts unless the settlement's buy-token balance grew by at least `minBuyAmount`.
+2. The instance runs the complete signed interactions, including approvals and delivery to settlement. Delivery can use a venue recipient, an explicit transfer, or an optional self-call to `sweepToken`.
+3. `execute` reverts unless the settlement's buy-token balance grew by at least `minBuyAmount`.
+4. Unswept tokens remain reclaimable by the sub-solver.
 
-Approvals are not reset to zero. The enforced invariant is zero balance at rest rather than zero approvals, because approvals are per-`(token, spender)` over an unbounded, sub-solver-authored set and cannot be generically enumerated to reset, whereas balance is directly assertable. With the instance fund-less at rest and isolated per sub-solver, a standing or over-broad approval drains nothing belonging to the protocol or another sub-solver. BYOS-encoded approvals to known routers may be left standing and reused across that sub-solver's future settlements. Failed settlements revert atomically, rolling back any approval set in the attempt.
+Approvals are not reset to zero and cannot be generically enumerated. A standing approval can spend the instance's residue, so sub-solvers should claim promptly and manage their approvals. Failed settlements revert atomically, rolling back approvals and transfers made in the attempt.
 
-As defense in depth, BYOS authors the approvals itself: exact `sellAmount`, route-derived, granted only to the venues the route uses, and it rejects obvious sub-solver-authored approve-like calls at gatekeeping. This is best-effort by design, since "approve-like" is not one selector, and per-instance isolation plus the sweep remains the backstop.
+The approve filter is best-effort defense in depth. The sub-solver signs the complete route, including its own approvals; BYOS can accept or reject it, never append or patch interactions. Per-instance isolation and the settlement balance-delta check carry the boundary.
 
-Native ETH follows the same rule. The instance performs any required WETH wrap or unwrap internally, within the single settlement, and any ETH balance remaining afterwards is swept back or the settlement reverts.
+`sweepToken` supports ERC20 only, including wrapped native tokens. Native ETH left on the instance is reclaimable with `claimToken(BUY_ETH_ADDRESS, recipient)`.
 
 **Deployment happens at escrow-deposit time, paid by the sub-solver.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Before it accepts a proposal, BYOS requires code at the instance address in finalized state (`eth_getCode` at block tag `finalized`). `addressOf` only computes the CREATE2 address and does not prove deployment. BYOS caches the address only after this check passes. If the check fails, the proposal is rejected with `TrampolineNotFinalized`. An RPC error does not bypass the check. Simulation and collateral checks use current state. Settlements have no on-chain existence guard.
 
@@ -668,7 +674,7 @@ eth_simulateV1 blockStateCalls[0]:
     escrow        -> stateDiff: { slot(hasRole(SUBMITTER_ROLE, dummy)) = true }
 ```
 
-Because the order is real, the user has genuinely approved the vault relayer and holds the sell tokens. No balance faking, no allowance faking, no per-token storage-slot detection. Everything runs at real addresses, so the floor-and-sweep semantics behave exactly as in production and GPv2's own checks — order signature, limit price, `validTo`, filled amount — come along for free. The two overrides stand in only for permissions the dummy sender lacks, and both become unnecessary once a production submitter address holds the role on-chain.
+Because the order is real, the user has genuinely approved the vault relayer and holds the sell tokens. No balance faking, no allowance faking, no per-token storage-slot detection. Everything runs at real addresses, so the delivery and floor-check semantics behave exactly as in production and GPv2's own checks — order signature, limit price, `validTo`, filled amount — come along for free. The two overrides stand in only for permissions the dummy sender lacks, and both become unnecessary once a production submitter address holds the role on-chain.
 
 The simulation does not model three calldata words: the encoder fixes the executed amount at the full order amount and the clearing prices at the raw proposal amounts, while the real transaction subtracts the gas cut and substitutes the driver's own per-trade prices, then applies protocol fees. The gas is the same — same tokens, same interactions, same trade, same storage touched — and the divergence is one-directional, since the real transaction pays the user less than the simulated one, never more. A proposal that simulates successfully therefore cannot fail the settlement's limit check because of the cut.
 
@@ -991,12 +997,16 @@ The `reason` field on `debit` carries the settlement transaction hash for a Trac
 
 ## Residue
 
-> Decision inverted 2026-07-22. Previously, route output above the signed floor and unconsumed sell tokens stranded in the instance as sub-solver-reclaimable **residue**, behind `claimToken`/`claimTokens`. Three premises fell: fees and slippage are price wedges, so surplus parked in the settlement returns to the solver weekly rather than being lost; the sub-solver persona is a DEX or routing API compensated by its own venue fees inside the route, not by leftovers; and the replay exposure that made parked balances unsafe was closed by the submitter gate.
+**Residue is the sub-solver's property.** Tokens remaining on its Trampoline after execution — unconsumed sell tokens, intermediate dust, prefunded inventory, or unsent output — remain reclaimable through `claimToken`/`claimTokens`. This preserves working capital for Private Market Makers. The settlement balance-delta floor still protects delivery; tokens actually sent to settlement above the floor become BYOS-owned settlement slippage.
 
-**There is no residue.** `execute` sweeps the instance's full remaining balance of both trade tokens to `GPv2Settlement` and enforces `minBuyAmount` as a floor via the balance-delta check. The instance ends every settlement holding none of the trade tokens. Over-delivery and unconsumed sell tokens are BYOS-owned settlement slippage, returned weekly by CoW's accounting.
+**Sweeping is optional and signed.** `sweepToken(address token)` sends the instance's full ERC20 balance of `token` to `SETTLEMENT`. Only the instance itself can call it (`msg.sender == address(this)`); other callers revert with `Trampoline_OnlySelf`. To use it, the sub-solver signs an interaction that calls `sweepToken(token)` on its own instance, after the swap. BYOS cannot add this interaction after signing.
 
-**Claim functions exist for strays.** `claimToken` and `claimTokens` let the sub-solver withdraw tokens that land on the instance outside the settlement flow — intermediate-token dust, mistaken transfers, airdrops. Trade tokens are swept by `execute` and never strand; the claim functions cover only non-trade-token residuals. They are sub-solver-only and cannot reach funds that belong to the protocol or another sub-solver, because the instance is isolated and empty of trade tokens at rest. Preventing sub-solver-authored claims is the un-enumerable approval-fighting problem the topology decision already rejected, and the amounts are donations and dust. Never user funds, trade capital, buffers, or escrow, all of which are protected by settlement atomicity and the floor check.
+The function is `external` so the interaction loop can call it. An internal helper would need a sweep flag on `execute` and an extra check on every route.
 
-**In-route capture is tolerated.** A sub-solver can keep surplus by capturing it in-route before the sweep. That is bid-neutral: it touches only value above its own signed floor, which it could have kept by signing a higher floor. Guarding against it would reopen the filtered-approval arms race. The floor is the bid. A sub-solver signs the `minBuyAmount` it is sure to deliver, below its simulated route output, and margin sizing is its own tradeoff — too thin reverts and lands Track A debits, too thick loses auctions.
+The sweep uses SafeERC20. An empty balance causes no transfer and no event. A nonzero transfer emits `TokenSwept(token, amount)`; a failed transfer reverts the route. The floor check measures what settlement actually received. Native ETH is not supported.
 
-The instance is empty at rest; a planted approval over an empty contract drains nothing.
+**The sweep sends the full balance.** This includes older residue and tokens deposited after signing, so delivery can differ from simulation. Use an explicit transfer if you must keep a reserve.
+
+**Claims cover all tokens.** Only `SUB_SOLVER` can call `claimToken` or `claimTokens`. Use `BUY_ETH_ADDRESS` for native ETH. Claim promptly: planted approvals and other live signed proposals can spend unclaimed residue.
+
+**Deployment compatibility.** Older immutable instances do not have `sweepToken`. It needs a new deployment generation. The proposal schema does not change.
