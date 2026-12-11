@@ -255,6 +255,7 @@ Per-instance isolation earns its keep on three things a shared trampoline cannot
 - `msg.sender == GPv2Settlement` — a settlement context.
 - `tx.origin` holds the Escrow's `SUBMITTER_ROLE` — a settlement submitted by BYOS.
 - The sub-solver's EIP-712 signature over the route verifies, and `validUntil` has not passed.
+- The proposal nonce has not been consumed by successful execution or [on-chain cancellation](#on-chain-proposal-cancellation) on the instance.
 
 **Signature-gating** exists so a reverted settlement self-evidences exactly what the sub-solver authorized: the signed data is in the calldata, recoverable from the transaction. This makes Track A debits verifiable by any third party rather than only by BYOS. Without it, BYOS could substitute different interactions, submit a settlement that reverts, and debit the sub-solver for a fault it manufactured.
 
@@ -388,11 +389,32 @@ Eip712Domain {
 
 **There is no `escrow_account` field.** The sub-solver address is the escrow key and the Trampoline CREATE2 salt. For EOA sub-solvers, it is recovered from the signature via `ecrecover`. For contract sub-solvers, it is the `subSolverAddress` field, verified on-chain via EIP-1271. One address is load-bearing three ways. Delegation — sign with key K, collateral from account E — would complicate the Escrow's dumb-ledger design and is a v2 concern. A sub-solver running multiple strategies deposits separately per address. Key rotation moves collateral by ERC20 transfer ([`#withdrawal-and-freeze`](#withdrawal-and-freeze)) and gets a new Trampoline instance.
 
-**The nonce is a unique salt, enforced on-chain.** Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Any `uint256` is valid as long as it has not been consumed; there is no ordering rule. On-chain nonce enforcement provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce. Fill tracking alone would not prevent replay of `execute`, since a settlement need not include the order at all, so a third party could rerun a live proposal in a tradeless settlement. Third-party replay is additionally blocked by the submitter gate ([`#execution-authority`](#execution-authority)). Replay by BYOS's own submitter is prevented by the nonce check; `validUntil` further bounds the window.
+**The nonce is a unique salt, enforced on-chain.** Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Any `uint256` is valid until it is used by execution or [cancelled](#on-chain-proposal-cancellation) on the instance; there is no ordering rule. On-chain nonce enforcement provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce. Fill tracking alone would not prevent replay of `execute`, since a settlement need not include the order at all, so a third party could rerun a live proposal in a tradeless settlement. Third-party replay is additionally blocked by the submitter gate ([`#execution-authority`](#execution-authority)). Replay by BYOS's own submitter is prevented by the nonce check; `validUntil` further bounds the window.
 
 **The payload is raw interactions**, `Vec<{target, value, calldata}>` — arbitrary calls against any DEX or protocol, executed as-is. Structured routes would let BYOS author every call and forbid sub-solver approvals outright, but they would kill any-DEX generality and require BYOS to maintain a venue registry. Containment is the Trampoline's job, structurally. The sub-solver is fully responsible for the complete route, including required hooks and approvals; BYOS can accept or reject at gatekeeping, never patch.
 
 The **factory is a domain anchor**. Binding `verifyingContract` to the TrampolineFactory cleanly separates contract generations: v1 signatures do not verify against a v2 factory. A factory redeployment invalidates all outstanding signatures, so sub-solver clients must update their domain configuration.
+
+### On-chain proposal cancellation
+
+The sub-solver can call its Trampoline directly to permanently invalidate nonces. This is separate from the HTTP `DELETE` API. It works when BYOS is unavailable or has already sent the proposal to the driver. Older immutable deployments do not have this function.
+
+```solidity
+function cancelNonces(uint256[] calldata _nonces) external;
+event NonceCancelled(uint256 indexed _nonce);
+```
+
+Only `SUB_SOLVER` can call it; other callers revert with `Trampoline_OnlySubSolver`, also for an empty batch. A contract sub-solver must call from its contract address. No signature, escrow balance, or BYOS approval is necessary.
+
+Each available nonce is set in `noncesUsed` and emits `NonceCancelled`. Duplicates and used nonces are skipped. There is no reset. `execute` rejects a cancelled nonce with `Trampoline_NonceAlreadyUsed`.
+
+A cancelled nonce blocks every proposal that uses it, for any order. Other nonces stay valid, also for the same order. To cancel all proposals for an order, cancel each of their nonces.
+
+**Settlement races are accepted.** If the cancellation lands first, a settlement with that nonce reverts. If the settlement lands first, the cancellation cannot undo it. A revert caused by a cancellation follows the normal [Track A](#track-a) rules: cancellation is not a penalty-free exit from a committed settlement. Cancellation alone is not grounds for a debit. If BYOS knowingly submits a cancelled proposal, the revert is a BYOS orchestration failure.
+
+**Service integration.** The service must observe `NonceCancelled`, check `noncesUsed`, and exclude cancelled proposals from validation and selection, across restarts and reorgs. The current service does not do this yet.
+
+Cancellation applies only to that instance on that chain. It does not revoke allowances or disable a signing key. The `ProposalData` schema does not change.
 
 ## Proposal API
 

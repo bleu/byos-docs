@@ -148,7 +148,7 @@ Only callable when all gates pass:
 1. `msg.sender == GPv2Settlement` — must be within a settlement context.
 2. `tx.origin` holds `SUBMITTER_ROLE` on the Escrow — must be BYOS's submitter, not a rival solver replaying public calldata.
 3. `block.timestamp <= proposal.validUntil` — proposal not expired.
-4. `proposal.nonce` not previously used — replay protection.
+4. `proposal.nonce` not previously executed or cancelled on this instance — replay protection and cancellation enforcement.
 5. EIP-712 signature over `ProposalData + interactionsHash` is valid for `SUB_SOLVER` — verified via ECDSA `ecrecover` when `SUB_SOLVER` is an EOA, or via EIP-1271 `isValidSignature` when `SUB_SOLVER` is a contract — proves the sub-solver consented to this exact route and token pair.
 
 Then:
@@ -158,6 +158,10 @@ Then:
 4. Asserts the settlement's buy-token balance grew by at least `minBuyAmount`. Reverts if not.
 
 Emits `Executed(orderUidHash, delta, floor, ceiling)` where `floor` = `minBuyAmount` and `ceiling` = `quoteBuyAmount`.
+
+#### Nonce cancellation
+
+`cancelNonces(uint256[] _nonces)` permanently invalidates nonces. Only `SUB_SOLVER` can call it. Each available nonce is set in `noncesUsed` and emits `NonceCancelled`; used nonces are skipped. See [on-chain proposal cancellation](design-document#on-chain-proposal-cancellation).
 
 #### Residue claim
 
@@ -176,13 +180,14 @@ These exist for intermediate-token dust and stray transfers. Trade tokens are sw
 | `SETTLEMENT()` | `GPv2Settlement` address (only allowed `execute` caller). |
 | `DOMAIN_SEPARATOR()` | EIP-712 domain from the deploying factory. |
 | `ESCROW()` | Escrow address (submitter registry). |
-| `noncesUsed(uint256)` | Whether a nonce has been consumed. |
+| `noncesUsed(uint256)` | Whether a nonce has been executed or cancelled on this instance. |
 
 ### Events
 
 | Event | When |
 |---|---|
 | `Executed(bytes32 orderUidHash, uint256 delta, uint256 floor, uint256 ceiling)` | Route executed. `delta` = actual buy-token balance growth; `floor` = signed `minBuyAmount`; `ceiling` = signed `quoteBuyAmount`. |
+| `NonceCancelled(uint256 nonce)` | A previously available nonce was explicitly cancelled; `nonce` is indexed. |
 | `ResidueClaimed(address token, uint256 amount, address recipient)` | Sub-solver claimed residue. |
 
 ### Errors
@@ -192,10 +197,10 @@ These exist for intermediate-token dust and stray transfers. Trade tokens are sw
 | `Trampoline_OnlySettlement()` | Caller is not `GPv2Settlement`. |
 | `Trampoline_UnauthorizedSubmitter()` | `tx.origin` does not hold `SUBMITTER_ROLE`. |
 | `Trampoline_ProposalExpired()` | `block.timestamp > validUntil`. |
-| `Trampoline_NonceAlreadyUsed()` | Nonce was consumed in a prior execution. |
+| `Trampoline_NonceAlreadyUsed()` | Nonce was consumed in a prior execution or explicitly cancelled. |
 | `Trampoline_InvalidSignature()` | Recovered signer is not `SUB_SOLVER`. |
 | `Trampoline_FloorNotMet(uint256 delta, uint256 floor)` | Route delivered less than the signed `minBuyAmount` floor. Settlement reverts entirely. |
-| `Trampoline_OnlySubSolver()` | `claimToken` / `claimTokens` caller is not the sub-solver. |
+| `Trampoline_OnlySubSolver()` | `cancelNonces` / `claimToken` / `claimTokens` caller is not the sub-solver. |
 | `Trampoline_EthClaimFailed()` | Native ETH transfer failed during `claimToken`. |
 
 ### How BYOS interacts with Trampoline
@@ -203,7 +208,7 @@ These exist for intermediate-token dust and stray transfers. Trade tokens are sw
 - **At simulation**: builds a full `settle()` call via `eth_estimateGas` that includes `trampoline.execute(...)`. Uses state overrides for `AnyoneAuthenticator` and `SUBMITTER_ROLE`.
 - **At settlement**: the driver's encoded calldata includes two interactions — `sellToken.transfer(trampoline, sellAmount)` followed by `trampoline.execute(proposal, route, ...)`. The Trampoline address is computed from the sub-solver address via CREATE2, never stored.
 - **At post-settlement accounting**: reads the `Executed` event from the settlement transaction receipt. When `minBuyAmount < quoteBuyAmount`, the `delta` and `ceiling` fields determine whether the sub-solver's escrow is debited or credited ([`#post-settlement-buffer-accounting`](design-document#post-settlement-buffer-accounting)).
-- **Never directly writes to Trampoline state.** All state changes happen within the `execute` call during settlement.
+- **Never directly writes to Trampoline state.** BYOS execution writes happen within `execute` during settlement; sub-solvers can independently invalidate nonces through `cancelNonces`.
 
 ## TrampolineFactory
 
@@ -260,7 +265,7 @@ Once BYOS settles a proposal, its signature and route are public calldata. The `
 
 ### Nonce-based replay protection
 
-Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Nonces are unordered — any `uint256` is valid as long as it hasn't been consumed. This provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce.
+Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Nonces are unordered — any `uint256` is valid as long as it hasn't been executed or cancelled on the instance. This provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce.
 
 ### Deposit-time Trampoline deployment
 

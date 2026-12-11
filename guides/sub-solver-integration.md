@@ -155,6 +155,8 @@ Run a loop: quote, sign, submit, poll, resubmit. This loop is the intended opera
 
 To replace a route, cancel the earlier candidate and submit a new proposal with a new nonce. A new submission does not cancel an earlier candidate.
 
+To cancel on-chain, call `cancelNonces` on your Trampoline from your sub-solver address. This also blocks proposals already sent to the driver. If a settlement reverts because of the cancellation, the normal Track A debit applies. See [on-chain cancellation](../design-document#on-chain-proposal-cancellation).
+
 ## 8. Error handling
 
 | What happened | Cost | Action |
