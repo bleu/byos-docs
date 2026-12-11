@@ -18,6 +18,7 @@ These anchors are the interface between this document and every ADR that cites i
 | [`#escrow`](#escrow) | Collateral ledger as a whole |
 | [`#escrow-roles`](#escrow-roles) | Owner, operator, submitter |
 | [`#withdrawal-and-freeze`](#withdrawal-and-freeze) | Cooldown, all-or-nothing exit, freeze, pause |
+| [`#collateral-transfers`](#collateral-transfers) | Transfer cooldown, execution, and recipient exposure |
 | [`#proposal-schema`](#proposal-schema) | The EIP-712 signed struct and domain |
 | [`#proposal-api`](#proposal-api) | HTTP surface, authentication, rate limiting |
 | [`#proposal-lifecycle`](#proposal-lifecycle) | State machine, simulation, retention |
@@ -40,16 +41,16 @@ What is specified here versus what exists today. `n/a` means the section does no
 | [`#order-flow`](#order-flow) | implemented | implemented | implemented |
 | [`#topology`](#topology) | implemented | implemented | implemented |
 | [`#execution-authority`](#execution-authority) | implemented | implemented | implemented |
-| [`#escrow`](#escrow) | implemented | partial | partial |
+| [`#escrow`](#escrow) | partial | partial | partial |
 | [`#proposal-schema`](#proposal-schema) | implemented | implemented | implemented |
 | [`#proposal-api`](#proposal-api) | n/a | implemented | implemented |
 | [`#proposal-lifecycle`](#proposal-lifecycle) | n/a | implemented | implemented |
 | [`#solver-engine`](#solver-engine) | n/a | implemented | implemented |
 | [`#gas`](#gas) | n/a | implemented | implemented |
-| [`#penalties`](#penalties) | implemented | partial | partial |
+| [`#penalties`](#penalties) | partial | partial | partial |
 | [`#residue`](#residue) | implemented | n/a | n/a |
 
-Both services are `partial` on escrow and penalties because Track B operations (freeze, unfreeze) are triggered by hand in v1 rather than by an automated flow.
+The Escrow interface below is the target for rollout. Before rollout, the services must read the amount collected and the shortfall from the `Debited` event. Track B operations (freeze, unfreeze) are manual in v1.
 
 ## Overview
 
@@ -77,7 +78,7 @@ An external router that can find good routes has no way to participate without a
 | **Transaction submission** | Not involved | Responsible (via CoW driver) |
 | **Scoring and auction bidding** | Not involved | Responsible |
 | **Revenue from own venue fees** | Keeps any fees their route earns at the DEX level (e.g., LP fees on a pool they operate) | Not involved |
-| **In-route surplus capture** | May capture surplus inside the route before the sweep ([details](#residue)) | Keeps uncaptured surplus as settlement slippage |
+| **Surplus and residue** | May retain unswept tokens as reclaimable residue ([details](#residue)) | Keeps output delivered above the floor as settlement slippage |
 | **Gas cut** | Not charged directly | Retains the estimated gas cost on every settled trade ([details](#gas)) |
 | **CoW solver rewards** | None in v1 — no reward pass-through | Retains 100% of CoW rewards earned under its bonded solver seat |
 | **Escrow risk** | Bears Track A (revert) and Track B (EBBO) penalties | Absorbs shortfall when escrow is insufficient |
@@ -86,7 +87,7 @@ An external router that can find good routes has no way to participate without a
 
 Three components carry that:
 
-1. **Contracts** — an **Escrow** holding sub-solver collateral, and a per-sub-solver **Trampoline** that executes routes in a fund-less sandbox. Immutable, no proxies, no upgrade keys.
+1. **Contracts** — an **Escrow** holding sub-solver collateral, and a per-sub-solver **Trampoline** that executes routes in a per-sub-solver sandbox. Immutable, no proxies, no upgrade keys.
 2. **Service** — a proposal API where sub-solvers submit signed routes, a solver engine answering the CoW driver's `/solve`, and background workers for validation, settlement outcomes, and escrow operations.
 3. **Policy** — the penalty schedule and attribution model that lets BYOS recover from a sub-solver what CoW charges BYOS.
 
@@ -104,17 +105,17 @@ Actors:
 
 - **BYOS driver** — builds and submits the settlement, authoring the funding transfer and the `execute` call. Run by the CoW core team.
 - **`GPv2Settlement`** — CoW's settlement contract. Holds funds; runs intra-interactions as itself.
-- **Trampoline** — the sub-solver's instance. Fund-less at rest, with no allowance over the settlement.
+- **Trampoline** — the sub-solver's instance. May hold reclaimable residue, with no allowance over the settlement.
 - **Route venues** — the DEXes the route hits.
 - **Sub-solver** — signs the route offline (EIP-712), never executes on-chain.
 
 The funding transfer and `execute` are separate interactions because they run in different `msg.sender` contexts. The transfer-in runs as the settlement, which owns the funds; the route runs as the Trampoline. That split keeps the route from ever holding the settlement's spend authority.
 
-Inside `execute`, the instance records the settlement's buy-token balance, runs the sub-solver's route, sweeps its own full remaining balance of both trade tokens to the settlement, and reverts unless the settlement's buy-token balance grew by at least `minBuyAmount` — the signed floor. The sweep and the check are Trampoline contract code; the sub-solver supplies only the route.
+Inside `execute`, the instance records the settlement's buy-token balance, runs the sub-solver's signed route, and reverts unless the settlement's buy-token balance grew by at least `minBuyAmount` — the signed floor. The route delivers output directly to settlement or includes an optional signed self-call to `sweepToken`. There is no automatic sweep.
 
 ### Happy path
 
-The route produces at least `minBuyAmount` of buy token. The sweep pushes everything the instance holds back to the settlement, the delta check passes, the settlement pays the user, and BYOS's buffer nets to zero. Anything above the floor is not stranded and not sub-solver property: it sits in the settlement as BYOS-owned slippage, returned by CoW's weekly accounting.
+The route delivers at least `minBuyAmount` of buy token to settlement, the delta check passes, the settlement pays the user, and BYOS's buffer nets to zero. Output delivered above the floor sits in settlement as BYOS-owned slippage, returned by CoW's weekly accounting. Unswept tokens remain in the instance as sub-solver-reclaimable residue.
 
 ```mermaid
 sequenceDiagram
@@ -133,6 +134,8 @@ sequenceDiagram
     T->>T: record Settlement's buyToken balance (from proposal)
     T->>R: run route interactions
     R-->>T: buyToken produced (>= minBuyAmount)
+    T->>T: signed self-call sweepToken(buyToken)
+    T->>S: transfer full buyToken balance
     T->>T: assert Settlement buyToken delta >= minBuyAmount
     S->>S: transferToAccounts pays the user
     S-->>D: settle() succeeds
@@ -159,6 +162,8 @@ sequenceDiagram
     T->>T: record Settlement's buyToken balance (from proposal)
     T->>R: run route interactions
     R-->>T: buyToken produced (< minBuyAmount)
+    T->>T: signed self-call sweepToken(buyToken)
+    T->>S: transfer full buyToken balance
     T--xT: delta check fails: balance grew less than minBuyAmount
     S--xD: settle() reverts, no state change
     Note over D: buffer never net-drained,<br/>sub-solver eats the Track A debit
@@ -166,7 +171,7 @@ sequenceDiagram
 
 ### Buy orders
 
-Same mechanism, different slack. A buy order fixes the user's output, so the input is over-provisioned: the full signed `sellAmount` is pushed in, the route consumes only what it needs, and the sweep returns the unconsumed sell token to the settlement along with the output. The delta check is identical — the settlement's buy-token balance must grow by at least the floor. For a buy order, `minBuyAmount` must equal `quoteBuyAmount` and must equal `order.buyAmount`.
+Same mechanism, different slack. A buy order fixes the user's output, so the input is over-provisioned: the full signed `sellAmount` is pushed in and the route consumes only what it needs. The route delivers buy-token output to settlement; unconsumed sell tokens remain reclaimable unless the signed route explicitly returns them. The delta check is identical — the settlement's buy-token balance must grow by at least the floor. For a buy order, `minBuyAmount` must equal `quoteBuyAmount` and must equal `order.buyAmount`.
 
 ```mermaid
 sequenceDiagram
@@ -182,20 +187,22 @@ sequenceDiagram
     S->>T: execute(proposal, route, signature)
     T->>R: run route: consumes part of the input
     R-->>T: buyToken produced (>= minBuyAmount)
+    T->>T: signed self-call sweepToken(buyToken)
+    T->>S: transfer full buyToken balance
     T->>T: assert Settlement buyToken delta >= minBuyAmount
     S->>S: transferToAccounts pays the user exactly buyAmount
     S-->>D: settle() succeeds
 ```
 
-Nothing above is specific to an order kind. For either kind the instance receives the signed `sellAmount`, runs the route, sweeps both trade tokens, and `execute` asserts the same buy-token delta floor. What changes is which amount the user fixed, and therefore where the slack shows up:
+Nothing above is specific to an order kind. For either kind the instance receives the signed `sellAmount`, runs the route, delivers output as authorized by the signed interactions, and `execute` asserts the same buy-token delta floor. What changes is which amount the user fixed, and therefore where the slack shows up:
 
 | | Sell order | Buy order |
 |---|---|---|
 | User fixes | `sellAmount`; the route normally consumes all of it | `buyAmount`, the exact amount owed to the user |
 | Floor means | the minimum output the sub-solver commits to deliver | at least the user's exact `buyAmount` (`minBuyAmount == quoteBuyAmount`) |
-| Typical leftover | buy-token over-delivery above the floor | unconsumed sell token, returned by the sweep |
+| Typical leftover | buy-token over-delivery above the floor | unconsumed sell token, reclaimable unless explicitly returned |
 
-The mechanism also covers same-token hook orders (`sellToken == buyToken`, always with `sellAmount > buyAmount`), where the user submits the order mainly to run hooks and the difference funds them. The delta check stays sound because the snapshot is taken after the funding transfer has already left `GPv2Settlement`: the sweep returning the unconsumed input is the delivery it measures, and the floor still guarantees the settlement is never net-drained. The shared token is swept once, and `execute` must not reject equal addresses.
+BYOS does not admit same-asset orders, including same-token hook orders. The delta floor does not make them safe: the driver's clearing prices are keyed by token, so they cannot give one asset independent sell and buy prices, and the payout can exceed the route output and consume settlement buffers. The service rejects them with `NoSameAssetOrders` before simulation ([envelope check](#simulation)). This is a service rule; the Trampoline still accepts equal token addresses.
 
 ### The outcomes at a glance
 
@@ -223,28 +230,28 @@ Where the fee wedge sits for each order kind, with worked numbers, is in [`refer
 
 ### Topology
 
-**One Trampoline instance per sub-solver address.** Instances live at a deterministic CREATE2 address keyed by the sub-solver address recovered from the proposal's EIP-712 signature. Counterfactual, no registry, no governance step: the address is computed, not tracked.
+**One Trampoline instance per sub-solver address.** Instances live at a deterministic CREATE2 address keyed by the proposal's declared and signature-verified sub-solver address. Counterfactual, no registry, no governance step: the address is computed, not tracked.
 
-A Trampoline is needed at all because in `GPv2Settlement.settle`, every interaction executes as a bare `call` from the settlement contract. `msg.sender` is `GPv2Settlement`, which holds all buffers and can be made to grant any approval; the only target it hard-blocks is the vault relayer. Permissionless sub-solver code must never run in that context. The Trampoline re-runs the interactions as itself, in a fund-less context.
+A Trampoline is needed at all because in `GPv2Settlement.settle`, every interaction executes as a bare `call` from the settlement contract. `msg.sender` is `GPv2Settlement`, which holds all buffers and can be made to grant any approval; the only target it hard-blocks is the vault relayer. Permissionless sub-solver code must never run in that context. The Trampoline re-runs the interactions as itself, within its own per-sub-solver balance and allowances.
 
-Containment is structural, not filtered. A recognize-and-block approve filter cannot carry the boundary, because "grant an allowance" has shapes a filter misses — `Permit2.approve` uses a different target and selector yet still grants a drainable allowance on a real token. What a sub-solver cannot get around is a contract that holds no funds and where each sub-solver reaches only its own instance.
+Containment is structural, not filtered. A recognize-and-block approve filter cannot carry the boundary, because "grant an allowance" has shapes a filter misses — `Permit2.approve` uses a different target and selector yet still grants a drainable allowance on a real token. Each sub-solver reaches only its own instance and cannot acquire settlement authority through it.
 
-Topology governs what happens to persistent state. Because the Trampoline runs sub-solver-authored calls as itself, it grants ERC-20 approvals to sub-solver-chosen targets and may retain dust. An exploit needs both a planted approval and a resting balance, and an approval over an empty contract drains nothing.
+Topology governs what happens to persistent state. The Trampoline grants ERC20 approvals to sub-solver-chosen targets and may retain residue. A planted approval exposes that sub-solver's own remaining balance; per-instance isolation prevents it from reaching another sub-solver's balance.
 
-**The instance ends every settlement holding none of the trade tokens.** That post-condition is the leak-prevention control, and it is enforced by contract code:
+The settlement flow is:
 
 1. `GPv2Settlement` transfers exactly `sellAmount` of `sellToken` into the instance.
-2. The instance runs the sub-solver interactions.
-3. The instance sweeps its full remaining balance of both trade tokens back to `GPv2Settlement`.
-4. `execute` reverts unless the settlement's buy-token balance grew by at least `minBuyAmount`.
+2. The instance runs the complete signed interactions, including approvals and delivery to settlement. Delivery can use a venue recipient, an explicit transfer, or an optional self-call to `sweepToken`.
+3. `execute` reverts unless the settlement's buy-token balance grew by at least `minBuyAmount`.
+4. Unswept tokens remain reclaimable by the sub-solver.
 
-Approvals are not reset to zero. The enforced invariant is zero balance at rest rather than zero approvals, because approvals are per-`(token, spender)` over an unbounded, sub-solver-authored set and cannot be generically enumerated to reset, whereas balance is directly assertable. With the instance fund-less at rest and isolated per sub-solver, a standing or over-broad approval drains nothing belonging to the protocol or another sub-solver. BYOS-encoded approvals to known routers may be left standing and reused across that sub-solver's future settlements. Failed settlements revert atomically, rolling back any approval set in the attempt.
+Approvals are not reset to zero and cannot be generically enumerated. A standing approval can spend the instance's residue, so sub-solvers should claim promptly and manage their approvals. Failed settlements revert atomically, rolling back approvals and transfers made in the attempt.
 
-As defense in depth, BYOS authors the approvals itself: exact `sellAmount`, route-derived, granted only to the venues the route uses, and it rejects obvious sub-solver-authored approve-like calls at gatekeeping. This is best-effort by design, since "approve-like" is not one selector, and per-instance isolation plus the sweep remains the backstop.
+The approve filter is best-effort defense in depth. The sub-solver signs the complete route, including its own approvals; BYOS can accept or reject it, never append or patch interactions. Per-instance isolation and the settlement balance-delta check carry the boundary.
 
-Native ETH follows the same rule. The instance performs any required WETH wrap or unwrap internally, within the single settlement, and any ETH balance remaining afterwards is swept back or the settlement reverts.
+`sweepToken` supports ERC20 only, including wrapped native tokens. Native ETH left on the instance is reclaimable with `claimToken(BUY_ETH_ADDRESS, recipient)`.
 
-**Deployment happens at escrow-deposit time, paid by the sub-solver.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Settlements assume the instance exists; there is no on-chain existence guard in the hot path. Since the API is collateral-gated, no escrow deposit means no valid proposal, so a valid proposal implies a deployed trampoline. The only residual is a reorg of the deposit transaction, handled as an infra failure ([`#track-a`](#track-a)).
+**Deployment happens at escrow-deposit time, paid by the sub-solver.** `Escrow.deposit()` triggers the factory's idempotent `ensureDeployed` for the credited sub-solver. Before it accepts a proposal, BYOS requires code at the instance address in finalized state (`eth_getCode` at block tag `finalized`). `addressOf` only computes the CREATE2 address and does not prove deployment. BYOS caches the address only after this check passes. If the check fails, the proposal is rejected with `TrampolineNotFinalized`. An RPC error does not bypass the check. Simulation and collateral checks use current state. Settlements have no on-chain existence guard.
 
 Per-instance isolation earns its keep on three things a shared trampoline cannot offer: it confines any un-sweepable residual to its originating sub-solver, it permits safe approval reuse for gas, and it gives on-chain attribution ([`#attribution`](#attribution)).
 
@@ -255,6 +262,7 @@ Per-instance isolation earns its keep on three things a shared trampoline cannot
 - `msg.sender == GPv2Settlement` — a settlement context.
 - `tx.origin` holds the Escrow's `SUBMITTER_ROLE` — a settlement submitted by BYOS.
 - The sub-solver's EIP-712 signature over the route verifies, and `validUntil` has not passed.
+- The proposal nonce has not been consumed by successful execution or [on-chain cancellation](#on-chain-proposal-cancellation) on the instance.
 
 **Signature-gating** exists so a reverted settlement self-evidences exactly what the sub-solver authorized: the signed data is in the calldata, recoverable from the transaction. This makes Track A debits verifiable by any third party rather than only by BYOS. Without it, BYOS could substitute different interactions, submit a settlement that reverts, and debit the sub-solver for a fault it manufactured.
 
@@ -268,17 +276,19 @@ The instances are therefore not dependency-free: `execute` performs two staticca
 
 A per-chain, native-token **ERC20 contract** holding sub-solver collateral keyed by sub-solver address. Tokens are minted 1:1 with deposited ETH and burned on withdrawal or debit. `balanceOf` is the single source of truth, with the invariant `totalSupply() + accumulatedDebits == address(this).balance`.
 
-Anyone may deposit for a sub-solver. The sub-solver withdraws subject to a cooldown. BYOS holds an exclusive debit function. This collateral is the *only* sub-solver capital BYOS touches — trade capital flows atomically through `GPv2Settlement` into the Trampoline and back.
+Anyone may deposit for a sub-solver with no pending withdrawal. The sub-solver withdraws subject to a cooldown. BYOS holds an exclusive debit function. This collateral is the *only* sub-solver capital BYOS touches — trade capital flows atomically through `GPv2Settlement` into the Trampoline and back.
 
 **Authorization is blanket, not per-proposal.** Depositing grants BYOS standing debit authority up to the sub-solver's balance. On-chain EIP-712 verification per debit was rejected: it adds gas and complexity for marginal benefit, since the operator is already a trusted role and sub-solvers have an off-chain relationship with BYOS.
 
+`debit` burns the lesser of the requested amount and the account's balance. It can collect zero. The `Debited(subSolver, amount, shortfall, reason)` event gives the collected `amount` and the unpaid `shortfall`; their sum is the request. The operator can debit during a pause, a freeze, or a pending withdrawal.
+
 The contract is a **dumb ledger**. It enforces bounds — who may debit, cooldown, pause, freeze, transfer restrictions — but never the correctness of a debit's reason. Reserve calculations, proposal eligibility, and transfer-chain debit caps live in the service.
 
-**Deployment is immutable.** No proxy, no upgrade key. A v2 means a new deployment. The Escrow's constructor deploys the Trampoline factory itself, taking the `GPv2Settlement` address rather than a factory address: instances bind to the Escrow as their submitter registry, and the factory needs the Escrow address before the Escrow could otherwise exist. Escrow, factory, and EIP-712 domain therefore form one deployment generation.
+**Deployment is immutable.** No proxy, no upgrade key. A v2 means a new deployment. The Escrow's constructor deploys the Trampoline factory itself, taking the `GPv2Settlement` address rather than a factory address: instances bind to the Escrow as their submitter registry, and the factory needs the Escrow address before the Escrow could otherwise exist. Escrow, factory, and instance domains therefore form one deployment generation.
 
 ### Escrow roles
 
-- **Owner** — a secure wallet, multisig or Safe. Sets the operator, configures the cooldown, grants and revokes `SUBMITTER_ROLE`, transfers ownership, and receives all debited funds. Ownership transfer is two-step (`transferOwnership` then `acceptOwnership` by the nominee) so an address typo cannot brick the contract.
+- **Owner** — a secure wallet, multisig or Safe. Sets the operator, configures the withdrawal and transfer cooldowns, grants and revokes `SUBMITTER_ROLE`, transfers ownership, and receives all debited funds. Ownership transfer is two-step (`transferOwnership` then `acceptOwnership` by the nominee) so an address typo cannot brick the contract.
 - **Operator** — an EOA living in the BYOS service, for automated operation: `debit`, `freeze`, `unfreeze`, `pause`, `unpause`. Cannot withdraw funds or change configuration.
 - **Submitter** (`SUBMITTER_ROLE`) — the EOAs the service submits settlements from. Holds no escrow authority at all; the role exists only because `Trampoline.execute` gates on `tx.origin` ([`#execution-authority`](#execution-authority)).
 
@@ -290,33 +300,31 @@ The operator's key is the exposed one, since it lives in the service. If it is c
 
 Withdrawal is **all-or-nothing with a cooldown**:
 
-- `requestWithdrawal()` — the sub-solver signals intent to withdraw the entire balance. Effective balance drops to zero immediately, so the sub-solver is offline for new proposals. The cooldown clock starts.
+- `requestWithdrawal()` — the sub-solver signals intent to withdraw the entire balance. The request cancels any pending outgoing transfer. Effective balance drops to zero, so the sub-solver is offline for new proposals. The withdrawal cooldown starts.
 - `executeWithdrawal()` — after the cooldown expires, the full remaining balance is withdrawn. No partial withdrawals.
 - `cancelWithdrawal()` — aborts the request, effective balance restores. Callable regardless of freeze state, since funds staying in the contract is always safe.
 
 All-or-nothing eliminates balance fragmentation and the withdraw-after-known-revert race. A sub-solver reducing its position does a full cycle.
 
-**Freeze** is per-address, operator-controlled, and blocks withdrawal execution and ERC20 transfers in both directions while a Track B investigation is open. It does not affect effective balance — reserve logic is a service concern. Deposits to a frozen address are allowed, so collateral can be topped up during an investigation. A pending withdrawal request survives a freeze: after unfreeze the sub-solver can execute immediately, with the cooldown already served. There is no on-chain freeze timeout or dispute mechanism; the Owner can replace an unresponsive operator.
+**Freeze** is per-address and operator-controlled. It blocks withdrawal execution and blocks transfer requests and execution if either account is frozen. It does not affect effective balance — reserve logic is a service concern. Deposits to a frozen address are allowed, so collateral can be topped up during an investigation. A pending withdrawal request survives a freeze: after unfreeze the sub-solver can execute immediately, with the cooldown already served. There is no on-chain freeze timeout or dispute mechanism; the Owner can replace an unresponsive operator.
 
-**Pause** is global and operator-triggered, blocking all transfers and withdrawal executions. Every token movement flows through the ERC20 `_update` hook:
-
-| | Paused | Sender frozen | Receiver frozen | Sender withdrawing | Receiver withdrawing |
-|---|---|---|---|---|---|
-| Transfer | blocked | blocked | blocked | blocked | blocked |
-| Mint | allowed | n/a | allowed | n/a | blocked |
-| Burn | no restriction | no restriction | n/a | no restriction | n/a |
-
-Burns carry no `_update` restriction because the calling function enforces its own access control: `debit` must work during a pause and against frozen addresses so the operator can act during an incident, while `executeWithdrawal` independently checks not-frozen, not-paused, and cooldown-elapsed.
+**Pause** is global and operator-triggered. It blocks transfer requests, transfer execution, and withdrawal execution. Deposits, debit collection, and request cancellations stay available during a pause.
 
 The incident response flow is: pause, trace tainted addresses through `Transfer` event history, freeze each identified address, unpause so legitimate sub-solvers resume, then debit the frozen addresses at leisure. The pause window should be minutes. Deposits stay open throughout.
 
-**Transfers exist for key rotation.** A sub-solver calls `transfer(newAddress, fullBalance)`; BYOS detects it, updates its mapping, and a new Trampoline is deployed for the recipient (both transfer functions call `ensureDeployed`). This avoids the uncollateralized gap a withdraw-and-redeposit cycle would open. The security cost is that transfers enable debit evasion, mitigated by pause, freeze, and off-chain tracing: when `debit(A, amount)` hits an insufficient balance, the service traces A's outbound `Transfer` events and debits recipients up to what they received from A. That cap is enforced off-chain; the operator's blanket authority is unchanged. A consequence worth naming: a malicious sub-solver can send tokens to an innocent address and make it a debit target.
-
-The token is deliberately transfer-restricted and will not integrate with DeFi protocols. It represents escrowed collateral, not a tradeable asset.
-
 **Reserve and FX policy is off-chain.** There is no on-chain reserve multiplier. For Track B, the service converts the claim amount to a native-token equivalent via CoW's quote API, the operator debits that amount, and the service tracks a 5× reserve off-chain against pending claims, reducing the sub-solver's service-level effective balance. That buffer covers token appreciation over an investigation window of up to three months; beyond 5×, BYOS absorbs the tail. The multiplier is a service parameter, tunable without a contract change.
 
-There are **no on-chain dispute mechanisms** — no per-debit caps, no freeze timeouts, no challenge windows. Disputes are handled off-chain ([`#penalties`](#penalties)).
+Escrow has no on-chain dispute mechanism, freeze timeout, or challenge window. It limits collection to the account's balance. The BYOS service applies penalty caps and handles disputes ([`#penalties`](#penalties)).
+
+### Collateral transfers
+
+Transfers let sub-solvers rotate keys without withdrawing and redepositing collateral. The transfer cooldown is separate from the withdrawal cooldown. A sender can have one pending transfer. The recipient cannot be the sender or the zero address, and the amount must be greater than zero. A request leaves both token balances unchanged but sets the sender's effective balance to zero. The sender cannot submit new proposals, but the operator can still debit the sender.
+
+After the transfer cooldown, anyone can call `executeTransfer(sender, id)` with the ID of the sender's current request. The request fixes the recipient and amount. The recipient does not need to send a transaction. On execution, Escrow clears the request, moves the full amount, and deploys the recipient's Trampoline if necessary. ERC-20 `transfer`, `transferFrom`, and `approve` revert.
+
+At request and execution, Escrow must be unpaused, both accounts must be unfrozen, and neither account can have a pending withdrawal. The sender's balance must cover the full amount. If the balance drops below that amount, the request stays open but cannot execute. The sender can cancel the request or add collateral.
+
+A recipient can lose collateral for penalties the sender incurred before the transfer. For each recipient, the BYOS service must cap recovery at the lesser of the remaining shortfall and the collateral traced to that recipient. Escrow does not trace collateral or enforce this cap.
 
 ### Escrow interface
 
@@ -326,6 +334,7 @@ The authoritative signatures and natspec live in [`src/interfaces/`](https://git
 // Owner-only
 function setOperator(address newOperator) external;
 function setCooldownPeriod(uint256 period) external;
+function setTransferCooldownPeriod(uint256 period) external;
 function transferOwnership(address newOwner) external;
 function acceptOwnership() external;         // only the pendingOwner
 
@@ -340,20 +349,24 @@ function unpause() external;
 function requestWithdrawal() external;
 function executeWithdrawal() external;
 function cancelWithdrawal() external;
+function requestTransfer(address recipient, uint256 amount) external returns (uint256 id);
+function cancelTransfer(uint256 id) external;
 
 // Anyone
+function executeTransfer(address sender, uint256 id) external;
 function deposit(address subSolver) external payable;   // also ensures the Trampoline exists
 function withdrawDebits() external;                     // always pays the Owner
 
 // Views
 function balanceOf(address subSolver) external view returns (uint256);
 function effectiveBalance(address subSolver) external view returns (uint256);
+function transferCooldownPeriod() external view returns (uint256);
 function withdrawableBalance() external view returns (uint256);
 ```
 
-`effectiveBalance(S)` is zero when a withdrawal is pending, otherwise `balanceOf(S)`. Freeze does not affect it. `withdrawableBalance()` is the accumulated debit pool available to the Owner.
+`effectiveBalance(S)` is zero when the account has a pending withdrawal or outgoing transfer. Otherwise it equals `balanceOf(S)`. Freeze does not affect it. `withdrawableBalance()` is the accumulated debit pool available to the Owner.
 
-Events are the audit trail and the public record of every penalty action: `Deposited`, `Debited`, `Withdrawn`, `Frozen`, `Unfrozen`, `OperatorUpdated`, `DebitsWithdrawn`, `WithdrawalRequested`, `WithdrawalCancelled`, `CooldownPeriodUpdated`, plus the two ownership-transfer events. On-chain state is kept minimal by design; cumulative history comes from events.
+Events are the audit trail and the public record of every penalty action: `Deposited`, `Debited`, `Withdrawn`, `Frozen`, `Unfrozen`, `OperatorUpdated`, `DebitsWithdrawn`, `WithdrawalRequested`, `WithdrawalCancelled`, `CooldownPeriodUpdated`, `TransferRequested`, `TransferCancelled`, `TransferCooldownPeriodUpdated`, plus the two ownership-transfer events. A completed transfer emits the ERC20 `Transfer` event. On-chain state is kept minimal by design; cumulative history comes from events.
 
 ## Proposal schema
 
@@ -378,85 +391,61 @@ struct ProposalData {
 Eip712Domain {
     name: "BYOS",
     version: "0.1",
-    chainId: <chain_id>,
-    verifyingContract: <trampoline_factory_address>
+    chainId: <factory_deployment_chain_id>,
+    verifyingContract: <trampoline_instance_address>
 }
 ```
 
 ### Signed execution gas budget
 
-`gasLimit` is a required positive uint256, serialized as a decimal string in the
-proposal API. It is appended after `nonce` in both `ProposalData` and the Solidity
-`Proposal` tuple. The sub-solver signs this value; BYOS must execute it unchanged.
+`gasLimit` is a required positive `uint256`, sent as a decimal string in the API. It is the last field of `ProposalData`, after `nonce`. The sub-solver signs it; BYOS cannot change it.
 
-Trampoline snapshots `gasleft()` as the first statement in the `execute` body and
-again after the output-floor check. The difference is gross execution gas before
-transaction-level refunds. It includes access control, EOA or EIP-1271 signature
-verification, nonce consumption, balance reads and all route interactions. It
-excludes dispatch and ABI decoding before the body, the final gas-limit comparison,
-`Executed` emission, return overhead and settlement work outside `execute`.
+The Trampoline reads `gasleft()` at the start of the `execute` body and again after the floor check. The difference, before refunds, is `gasUsed`. It includes access control, signature verification, nonce storage, balance reads, and all route interactions. It excludes ABI decoding, the gas-limit check, the `Executed` event, and settlement work outside `execute`.
 
-Execution reverts with `Trampoline_GasLimitExceeded(gasUsed, gasLimit)` when the
-measured value exceeds the signed ceiling; equality passes. The revert rolls back
-all route effects and nonce consumption. Successful execution emits
-`Executed(orderUidHash, delta, floor, ceiling, gasUsed)`. `gasUsed` is the exact
-pre-refund execute-body measurement compared with the signed ceiling, with the
-exclusions above. The signed limit remains in calldata. Over-budget reverts report
-both values; no event survives a reverted settlement.
+If `gasUsed > gasLimit`, execution reverts with `Trampoline_GasLimitExceeded(gasUsed, gasLimit)` and all effects roll back. Otherwise `Executed(orderUidHash, delta, floor, ceiling, gasUsed)` reports the measurement.
 
-This is a success condition, not a hard gas-forwarding cap. A route can spend more
-than its budget before the comparison, and out-of-gas can prevent the custom error.
-It does not prove that BYOS supplied sufficient transaction gas, cap transaction
-costs or change Track A debit policy.
+**This is a post-execution check, not a gas cap.** A route can spend more than its budget before the check, and an out-of-gas error can occur first. Gas spent before a revert is still charged. A per-call cap or a separate capped executor would add overhead to every execution. The driver already simulates the full settlement and submits it with an explicit transaction gas limit; verify that limit in the deployed driver configuration.
 
-**Why check after execution?** A separate gas-capped executor would add an external
-call boundary, calldata copying, dispatch and failure handling to every execution.
-Per-call remaining-budget enforcement would also add bookkeeping around route
-calls and ERC-1271 verification. BYOS keeps the existing post-execution check to
-avoid that overhead. The driver already simulates the full settlement, submits it
-with an explicit transaction gas limit, and re-simulates candidates as blocks
-change. In the reviewed driver, that limit is the minimum of twice the settlement
-gas estimate, half the block gas limit and the configured per-transaction cap.
-This policy is separate from the sub-solver's signed limit; verify the deployed
-driver configuration at rollout. An execution can still spend above its signed
-limit before reverting, up to the transaction's remaining allowance. Gas already
-spent is charged even when state changes roll back. Collateral admission and
-failure accounting must account for that exposure; telemetry is not a hard cap.
+**Choosing the budget.** Simulate with a high provisional limit, read `gasUsed` from the Trampoline's `Executed` log, and re-sign with `ceil(gasUsed * 110 / 100)`. Do not use full-settlement `call.gasUsed`. Simple clients can sign a fixed 1,000,000. The service still uses simulated full-settlement gas for scoring, gas cuts, and collateral, and receipt gas for actual costs.
 
-The service continues using simulated full-settlement gas for scoring, gas-cut
-sizing and collateral admission, and receipt gas for actual transaction costs.
-These quantities must not be replaced by the signed ceiling or execute-body measurement.
-Sub-solvers should simulate with a generous provisional signed limit, read `gasUsed`
-from the expected Trampoline's `Executed` log in `eth_simulateV1` (or the trace
-fallback), and then re-sign the final proposal with `ceil(gasUsed * 110 / 100)`.
-The 10% buffer covers execution variance; it does not guarantee inclusion or
-success. Match the emitter, order UID hash and signed amounts, and reject missing,
-duplicate or invalid measurements. This event measurement is before refunds, so
-no refund adjustment or full-settlement overhead is added to this budget.
-Simpler clients can use an explicit 1,000,000-gas budget. BYOS independently
-validates the final signed proposal and cannot adjust the signed value.
-
-Changing the tuple/type hash and appending `gasUsed` to `Executed` are breaking
-contract-generation changes. The new event has a different topic and data layout;
-historical four-field events require the legacy ABI.
-Existing immutable instances cannot adopt it. Rollout requires a new Escrow/factory/
-Trampoline generation and fresh proposal signatures; the factory address separates
-EIP-712 domains even if the domain version remains `0.1`. Preserve historical
-proposals with an absent gas limit and decode their events with the legacy ABI;
-never fabricate or backfill a signed limit for them. Drain old submissions and
-retain their generation configuration for receipt reconciliation before cutover.
+**Migration.** The new type hash and the new `Executed` layout need a new contract generation and new signatures. Decode historical four-field events with the legacy ABI. Keep historical proposals without a `gasLimit`; do not backfill one.
 
 **Amounts are raw pre-fee quotes.** `sellAmount` is the route's consumption; the fee wedge the user pays on top stays in the settlement and is never forwarded. `minBuyAmount` is the on-chain floor, enforced by the balance-delta check ([`#order-flow`](#order-flow)). `quoteBuyAmount` is the clearing-price commitment — the amount BYOS uses for scoring, gas-cut sizing, and settlement encoding. When both are equal, the behavior is a fixed-amount proposal. When `minBuyAmount` is lower, the sub-solver opts into loose slippage on sell orders ([`#order-flow`](#order-flow)). Disputes compare on-chain outcomes against the signed amounts after applying the driver's deterministic fee shift ([`#gas`](#gas)).
 
 **`interactionsHash` is required.** Without it, BYOS could substitute different interactions while presenting the same signed amounts, then blame the sub-solver for the resulting revert. The Trampoline verifies `keccak256(abi.encode(interactions)) == interactionsHash` before executing, so substituted interactions fail signature verification. This differs from CoW order signatures, which do not sign interactions, because the threat model is inverted: sub-solvers need protection against the operator, not against the execution path.
 
-**There is no `escrow_account` field.** The sub-solver address is the escrow key and the Trampoline CREATE2 salt. For EOA sub-solvers, it is recovered from the signature via `ecrecover`. For contract sub-solvers, it is the `subSolverAddress` field, verified on-chain via EIP-1271. One address is load-bearing three ways. Delegation — sign with key K, collateral from account E — would complicate the Escrow's dumb-ledger design and is a v2 concern. A sub-solver running multiple strategies deposits separately per address. Key rotation moves collateral by ERC20 transfer ([`#withdrawal-and-freeze`](#withdrawal-and-freeze)) and gets a new Trampoline instance.
+**There is no `escrow_account` field.** The sub-solver address is the escrow key and the Trampoline CREATE2 salt. Every proposal declares `subSolverAddress`, also for EOAs, so the service can resolve the Trampoline and its signing domain. ECDSA recovery must match that address, or its EIP-1271 contract must accept the digest. One address is load-bearing three ways. Delegation — sign with key K, collateral from account E — would complicate the Escrow's dumb-ledger design and is a v2 concern. A sub-solver running multiple strategies deposits separately per address. Key rotation uses a [collateral transfer](#collateral-transfers) and gives the new address its own Trampoline instance.
 
-**The nonce is a unique salt, enforced on-chain.** Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Any `uint256` is valid as long as it has not been consumed; there is no ordering rule. On-chain nonce enforcement provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce. Fill tracking alone would not prevent replay of `execute`, since a settlement need not include the order at all, so a third party could rerun a live proposal in a tradeless settlement. Third-party replay is additionally blocked by the submitter gate ([`#execution-authority`](#execution-authority)). Replay by BYOS's own submitter is prevented by the nonce check; `validUntil` further bounds the window.
+**The nonce is a unique salt, enforced on-chain.** Each Trampoline instance tracks used nonces in a `mapping(uint256 => bool)`. Any `uint256` is valid until it is used by execution or [cancelled](#on-chain-proposal-cancellation) on the instance; there is no ordering rule. On-chain nonce enforcement provides hard replay protection independent of BYOS trust, at the cost of 20k gas for the first use of each nonce. Fill tracking alone would not prevent replay of `execute`, since a settlement need not include the order at all, so a third party could rerun a live proposal in a tradeless settlement. Third-party replay is additionally blocked by the submitter gate ([`#execution-authority`](#execution-authority)). Replay by BYOS's own submitter is prevented by the nonce check; `validUntil` further bounds the window.
 
 **The payload is raw interactions**, `Vec<{target, value, calldata}>` — arbitrary calls against any DEX or protocol, executed as-is. Structured routes would let BYOS author every call and forbid sub-solver approvals outright, but they would kill any-DEX generality and require BYOS to maintain a venue registry. Containment is the Trampoline's job, structurally. The sub-solver is fully responsible for the complete route, including required hooks and approvals; BYOS can accept or reject at gatekeeping, never patch.
 
-The **factory is a domain anchor**. Binding `verifyingContract` to the TrampolineFactory cleanly separates contract generations: v1 signatures do not verify against a v2 factory. A factory redeployment invalidates all outstanding signatures, so sub-solver clients must update their domain configuration.
+**Each Trampoline is a proposal-domain anchor.** `verifyingContract` is the executing instance. A signature is valid only on that instance, also when an EOA and an EIP-1271 wallet accept the same key. The domain `version` identifies signing compatibility, not a BYOS release.
+
+**Domain discovery and frozen chain ID.** Each instance exposes ERC-5267 `eip712Domain()` and the matching `DOMAIN_SEPARATOR()`. The factory exposes only `eip712Domain()`, with its own address; that domain is used only for API read and cancellation signatures. The factory freezes the chain ID at deployment and passes it to every instance. Clients must use this chain ID, not the current RPC chain ID. Domains and CREATE2 addresses therefore do not change after a fork, and an unused proposal can execute on both fork branches if their submitters are still authorized.
+
+**Deployment generations.** A new domain requires a new Escrow/factory generation, which gives new instance addresses. Old signatures do not verify on new instances. A new deployment does not revoke old signatures on old instances: to retire a generation, revoke every submitter on its Escrow.
+
+### On-chain proposal cancellation
+
+The sub-solver can call its Trampoline directly to permanently invalidate nonces. This is separate from the HTTP `DELETE` API. It works when BYOS is unavailable or has already sent the proposal to the driver. Older immutable deployments do not have this function.
+
+```solidity
+function cancelNonces(uint256[] calldata _nonces) external;
+event NonceCancelled(uint256 indexed _nonce);
+```
+
+Only `SUB_SOLVER` can call it; other callers revert with `Trampoline_OnlySubSolver`, also for an empty batch. A contract sub-solver must call from its contract address. No signature, escrow balance, or BYOS approval is necessary.
+
+Each available nonce is set in `noncesUsed` and emits `NonceCancelled`. Duplicates and used nonces are skipped. There is no reset. `execute` rejects a cancelled nonce with `Trampoline_NonceAlreadyUsed`.
+
+A cancelled nonce blocks every proposal that uses it, for any order. Other nonces stay valid, also for the same order. To cancel all proposals for an order, cancel each of their nonces.
+
+**Settlement races are accepted.** If the cancellation lands first, a settlement with that nonce reverts. If the settlement lands first, the cancellation cannot undo it. A revert caused by a cancellation follows the normal [Track A](#track-a) rules: cancellation is not a penalty-free exit from a committed settlement. Cancellation alone is not grounds for a debit. If BYOS knowingly submits a cancelled proposal, the revert is a BYOS orchestration failure.
+
+**Service integration.** The service must observe `NonceCancelled`, check `noncesUsed`, and exclude cancelled proposals from validation and selection, across restarts and reorgs. The current service does not do this yet.
+
+Cancellation applies only to that instance on that chain. It does not revoke allowances or disable a signing key. The `ProposalData` schema does not change.
 
 ## Proposal API
 
@@ -471,11 +460,11 @@ The public HTTP surface by which sub-solvers submit signed proposals. Field-leve
 | `GET /buffer-balance` | The caller's outstanding buffer balance, clearing threshold, and per-proposal entries. |
 | `DELETE /proposal/{id}` | Cancellation by the original signer. |
 
-`POST` carries `sellToken` and `buyToken` because they are part of the EIP-712 signed struct. The service validates them against the orderbook order during proposal validation.
+`POST` requires `subSolverAddress` for both EOA and EIP-1271 signers. It also carries `sellToken` and `buyToken` because they are part of the EIP-712 signed struct. The service validates them against the orderbook order during proposal validation.
 
-**The verified signer is the identity.** There are no API keys, sessions, or accounts. For EOA sub-solvers, the address is recovered from the signature via `ecrecover`. For contract sub-solvers, the address is the `subSolverAddress` field, verified on-chain via `isValidSignature`. The address drives escrow lookups, rate-limit tiers, and Trampoline CREATE2. Callers are sub-solver servers over TLS, not browsers.
+**The verified signer is the identity.** There are no API keys, sessions, or accounts. The declared `subSolverAddress` selects the instance; the service trusts it only after the signature verifies. The address drives escrow lookups, rate-limit tiers, and Trampoline CREATE2. Callers are sub-solver servers over TLS, not browsers.
 
-**Every read is authenticated and owner-scoped.** GET endpoints require an EIP-712 signature in the `X-Signature` header, and the recovered signer scopes the response — competitors' proposals are invisible, and even "which addresses are competing on which order" does not leak. The signed message is a dedicated type owned by the service and never verified on-chain:
+**Every read is authenticated and owner-scoped.** GET endpoints require an EIP-712 signature in the `X-Signature` header, and the recovered signer scopes the response — competitors' proposals are invisible, and even "which addresses are competing on which order" does not leak. The signed message is a dedicated type owned by the service and never verified on-chain. Reads and HTTP cancellation use the factory domain from `factory.eip712Domain()`, not the instance domain:
 
 ```solidity
 struct ReadAuth {
@@ -487,7 +476,7 @@ It is a bearer signature: signed once, sent on every request, with no timestamp,
 
 **Non-owners get 404, not 403**, on both `GET /proposal/{id}` and `DELETE`. A 403 would be an existence oracle: anyone could probe ids and learn how many proposals are live. The ownership check runs before the liveness check, so `DELETE`'s 409 for an already-terminal proposal is only ever seen by the owner.
 
-**Cancellation is signed, by server-assigned id**, using another service-owned type in the same domain:
+**Cancellation is signed, by server-assigned id**, using another service-owned type in the same factory domain as reads:
 
 ```solidity
 struct CancelProposal {
@@ -497,9 +486,9 @@ struct CancelProposal {
 
 Proposals are immutable. Submit a new signed proposal with a new nonce to offer a different route. Candidates can coexist until selection; a new submission does not cancel an earlier one. Nonces prevent replay on-chain; the candidate store does not enforce API idempotency.
 
-**Ingestion is synchronous.** `POST /proposals` validates inline: parse, verify the signature, check the expiry window, then run the escrow check and settlement simulation. For EOA sub-solvers, signature verification is a pure `ecrecover` — no RPC. For contract sub-solvers (`subSolverAddress` present), the service tries `ecrecover` first; if that does not match, it calls `isValidSignature` on-chain. A `200` means the proposal passed and is a candidate. A `400 ProposalRejected` gives the typed reason in `description`. `400 NoActiveAuction` means the auction is unavailable. If it closes during validation, BYOS retains an `AuctionClosed` log entry.
+**Ingestion is synchronous.** `POST /proposals` validates inline: parse, verify the signature, check the expiry window, then run the escrow check and settlement simulation. The service resolves `factory.addressOf(subSolverAddress)`, reads that instance's domain, and tries ECDSA recovery. If the recovered address does not match, it calls `isValidSignature` on the declared address. Domain resolution uses RPC; `/solve` does not. A `200` means the proposal passed and is a candidate. A `400 ProposalRejected` gives the typed reason in `description`. `400 NoActiveAuction` means the auction is unavailable. If it closes during validation, BYOS retains an `AuctionClosed` log entry.
 
-**Rate limiting is two-layer and escrow-tiered.** A coarse per-IP limit sheds floods before any cryptography; a per-signer limit applies after `ecrecover`, scaled by escrow balance tier, and a signer known to be below the minimum escrow is rejected once a balance is known. That rejection applies to submission only: effective escrow balance reads as zero from the moment a sub-solver requests a withdrawal, so gating reads and cancellations too would leave a sub-solver winding down unable to cancel, or even see, the proposals it still has live. An address the service has not seen before is admitted at the lowest tier rather than rejected, since absence of a cached balance is not evidence of an empty one. The escrow balance behind the second layer is cached so the request path does no RPC. The two limits are operational tuning parameters; what this document fixes is the two-layer structure. Well-capitalized sub-solvers get higher throughput, which is consistent with the collateral-gated permission model.
+**Rate limiting is two-layer and escrow-tiered.** A coarse per-IP limit sheds floods before any cryptography; a per-signer limit applies after `ecrecover`, scaled by escrow balance tier, and a signer known to be below the minimum escrow is rejected once a balance is known. That rejection applies to submission only: effective escrow balance reads as zero from the moment a sub-solver requests a withdrawal, so gating reads and cancellations too would leave a sub-solver winding down unable to cancel, or even see, the proposals it still has live. An address the service has not seen before is admitted at the lowest tier rather than rejected, since absence of a cached balance is not evidence of an empty one. The escrow balance behind the second layer is cached so rate limiting itself performs no RPC. The two limits are operational tuning parameters; what this document fixes is the two-layer structure. Well-capitalized sub-solvers get higher throughput, which is consistent with the collateral-gated permission model.
 
 The reject-early pipeline, all on the request path:
 
@@ -568,7 +557,7 @@ it cannot overwrite a confirmed contradictory chain outcome.
 
 **Penalty eligibility requires evidence.** `settlementTxHash` identifies a confirmed settlement transaction. `penaltyTxHash` identifies an escrow debit. A driver cancellation supplies no cancellation transaction hash.
 
-Charge non-settlement only when durable start and abandonment notifications match the same auction and solution. Either arrival order is valid. The charge is 10% of the frozen `c_l`. A timeout or competitive loss alone is not chargeable. Revert debits require `SettlementReverted`, or a legacy null reason with a settlement hash. Never apply the revert debit to `DriverCancelled`.
+Charge non-settlement only when durable start and abandonment notifications match the same auction and solution. Either arrival order is valid. The charge is the frozen `c_l` plus the [cancellation gas allowance](#track-a). A timeout or competitive loss alone is not chargeable. Revert debits require `SettlementReverted`, or a legacy null reason with a settlement hash. Never apply the revert debit to `DriverCancelled`.
 
 A late confirmed outcome cancels an unsigned abandonment debit. If the debit is already signed or landed, preserve its evidence and require manual reconciliation. Do not issue a second debit or an automatic refund. Keep existing penalty hashes through corrections. Duplicate notifications have no extra effect; historical rows remain unchanged.
 
@@ -607,6 +596,7 @@ Every reason a proposal stops competing, grouped by when it happens:
 | Proposed slippage outrange | Gap between `minBuyAmount` and `quoteBuyAmount` exceeds the configured bps or native-token cap (sell orders only) |
 | Unprofitable | Score (`surplus - gas`) is zero or negative on first simulation |
 | Simulation failed | The full settlement simulation reverted — terminal |
+| `TrampolineNotFinalized` | The instance is absent from finalized chain state; deploy and retry after finality |
 | Simulation missing Executed event | Simulation succeeded but the Trampoline did not emit an `Executed` event — terminal |
 
 **At auction close**
@@ -699,7 +689,7 @@ eth_simulateV1 blockStateCalls[0]:
     escrow        -> stateDiff: { slot(hasRole(SUBMITTER_ROLE, dummy)) = true }
 ```
 
-Because the order is real, the user has genuinely approved the vault relayer and holds the sell tokens. No balance faking, no allowance faking, no per-token storage-slot detection. Everything runs at real addresses, so the floor-and-sweep semantics behave exactly as in production and GPv2's own checks — order signature, limit price, `validTo`, filled amount — come along for free. The two overrides stand in only for permissions the dummy sender lacks, and both become unnecessary once a production submitter address holds the role on-chain.
+Because the order is real, the user has genuinely approved the vault relayer and holds the sell tokens. No balance faking, no allowance faking, no per-token storage-slot detection. Everything runs at real addresses, so the delivery and floor-check semantics behave exactly as in production and GPv2's own checks — order signature, limit price, `validTo`, filled amount — come along for free. The two overrides stand in only for permissions the dummy sender lacks, and both become unnecessary once a production submitter address holds the role on-chain.
 
 The simulation does not model three calldata words: the encoder fixes the executed amount at the full order amount and the clearing prices at the raw proposal amounts, while the real transaction subtracts the gas cut and substitutes the driver's own per-trade prices, then applies protocol fees. The gas is the same — same tokens, same interactions, same trade, same storage touched — and the divergence is one-directional, since the real transaction pays the user less than the simulated one, never more. A proposal that simulates successfully therefore cannot fail the settlement's limit check because of the cut.
 
@@ -720,6 +710,7 @@ Order data is fetched once from the CoW orderbook and cached for the process lif
 Before simulating, the order and proposal pair must pass a cheap envelope check with no RPC:
 
 - No bridging orders.
+- No same-asset orders (`NoSameAssetOrders`), including hook orders. Compare token addresses case-insensitively and normalize the native marker to the chain's wrapped native token in either direction. Reject before price requirements and simulation.
 - `erc20` balance flavors only; external and internal balance orders are rejected.
 - Amounts consistent with the order kind:
   - **Sell order (fill-or-kill):** `proposal.sellAmount == order.sellAmount`. The buy-amount envelope enforces `order.buyAmount <= proposal.minBuyAmount <= proposal.quoteBuyAmount`, and `proposal.quoteBuyAmount` must beat the order's limit price.
@@ -786,10 +777,11 @@ One winner per order UID, filtered and ranked at `/solve` time with local comput
 
 1. Expiry: `validUntil > now`.
 2. Order liveness: the order UID is present in the auction.
-3. Amount matching against the auction's order state.
-4. Score rank by `surplus - gas`, using cached gas and the auction's prices.
-5. Gas cut sizing; drop the proposal if taking the cut would breach the user's signed limit.
-6. Select the single highest-scoring proposal per order UID.
+3. Exclude same-asset orders, including cached candidates.
+4. Amount matching against the auction's order state.
+5. Score rank by `surplus - gas`, using cached gas and the auction's prices.
+6. Gas cut sizing; drop the proposal if taking the cut would breach the user's signed limit.
+7. Select the single highest-scoring proposal per order UID.
 
 A winner with a non-positive score is not returned: settling a trade expected to cost more in gas than it earns in surplus is worse than skipping the order. There is no escrow re-check on this path — escrow was validated once, inline at submission.
 
@@ -806,7 +798,7 @@ Each selected proposal becomes exactly two intra-settlement interactions:
 1. `sellToken.transfer(trampoline, sellAmount)` — BYOS-authored. Pushes trade capital from `GPv2Settlement` into the instance. The Trampoline cannot reach settlement funds itself, so this is mandatory.
 2. `trampoline.execute(proposal, interactions, signature)` — runs the signed route inside the sandbox. Everything inside that call is contract behaviour ([`#trampoline`](#trampoline)). Both trade token addresses are signed proposal fields (bound into the EIP-712 struct hash), preventing a signature from being reused with an unrelated token pair.
 
-The engine computes the CREATE2 address from the recovered sub-solver address and ABI-encodes both calls. That is keccak256 and ABI encoding — pure local computation, no RPC on the hot path.
+The engine computes the CREATE2 address from the verified sub-solver address and ABI-encodes both calls. That is keccak256 and ABI encoding — pure local computation, no RPC on the hot path.
 
 The driver's `SolutionMerging` is set to **`Forbidden`**, because the driver merges blindly by token pair with no sub-solver awareness and would otherwise silently break the one-sub-solver-per-settlement rule.
 
@@ -876,8 +868,8 @@ CoW's own framework has four enforcement layers ([`reference/cow-solver-slashing
 | Scenario | Track | Amount | Timing | Dispute | Arbiter |
 |---|---|---|---|---|---|
 | Settlement reverts on-chain | A | `gas + c_l` | immediate debit | 72h | BYOS |
-| Settlement misses block deadline | A | `gas + c_l` | immediate debit | 72h | BYOS |
-| Won auction, BYOS chose not to settle | A (non-settlement) | 10% of `c_l` | immediate debit | 72h | BYOS |
+| Settlement misses block deadline without a mined settlement | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | immediate debit | 72h | BYOS |
+| Confirmed abandonment after submission started | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | immediate debit | 72h | BYOS |
 | EBBO / unfair pricing | B | CoW certificate amount | freeze on receipt | 36h | CoW core team |
 | Catch-all malicious behavior | B | CoW-determined amount | freeze on receipt | 36h | CoW core team |
 
@@ -887,7 +879,7 @@ Track A and Track B penalties for the same settlement **stack**. There is no cre
 
 **Minimum escrow balance** is a flat floor; the separate cumulative collateral gate covers simulated gas and penalty exposure as described below.
 
-**On shortfall**, BYOS drains the remaining balance and absorbs the difference. The sub-solver is suspended (zero collateral means ineligible). There is no permanent ban and no debt tracking.
+**On shortfall**, BYOS can recover the event's `shortfall` from [recipients of transferred collateral](#collateral-transfers). BYOS covers the rest. A confirmed partial collection completes the chargeable event; BYOS does not charge the shortfall again after a top-up. A sub-solver with zero collateral is ineligible. There is no permanent ban or debt tracking.
 
 Deployments adopt this collateral policy through an announced service and database migration. Announce the parameters before accepting proposals. Keep historical charges unchanged. Later policy changes also require an announced migration. The escrow contract remains immutable.
 
@@ -928,7 +920,7 @@ after simulation, so a rejection still consumes simulation work.
 Store each solution's cap with its auction attribution before returning the bid.
 Revert and non-settlement charges use this frozen cap. Later prices and auctions
 do not change the charge. Keep validation prices separate from auction evidence.
-Use the absolute cap for legacy rows without a cap snapshot. Retain unresolved
+Revert handling uses the absolute cap for legacy rows without a cap snapshot. Non-settlement attempts missing a cap or valid auction gas-price snapshot require reconciliation. Retain unresolved
 penalty evidence, including signed debits that await recovery.
 
 ### Track A
@@ -938,13 +930,15 @@ Routine, fast, provable.
 | Stage | Actor | What happens | Timing |
 |---|---|---|---|
 | Trigger | chain | settlement reverts, misses its deadline, or BYOS abandons it after winning | T₀ |
-| Debit | BYOS | operator calls `debit(S, amount, reason)` for `gas + c_l`, or `0.1 × c_l` for non-settlement | T₀ + seconds |
-| Dispute | sub-solver | 72h window on narrow grounds: wrong attribution, the transaction did not revert, the amount exceeds `gas + c_l` | 72h |
+| Debit | BYOS | operator calls `debit(S, amount, reason)` for `gas + c_l`, or `c_l + 25,000 × auctionGasPrice` for non-settlement | T₀ + seconds |
+| Dispute | sub-solver | 72h window on narrow grounds: wrong attribution, missing required failure evidence, or an amount exceeding the applicable formula | 72h |
 | Resolution | BYOS | reviews and decides, unilaterally | after the window |
 
-Track A is BYOS-unilateral because for reverts and deadline misses everything is on-chain verifiable: the receipt, the gas cost, and the Trampoline CREATE2 address that identifies the sub-solver.
+Track A is BYOS-unilateral. For mined reverts, the inputs are on-chain verifiable: the receipt, the gas cost, and the Trampoline CREATE2 address that identifies the sub-solver.
 
-**Non-settlement requires matching driver evidence.** Retain `settlementStarted` and a `cancelled`, `expired`, or `fail` notification for the same auction and solution. Charge 10% of the frozen `c_l` once. See [penalty eligibility and corrections](#states). This evidence depends on BYOS's internal records, an accepted trust assumption.
+**Non-settlement requires matching driver evidence.** Retain `settlementStarted` and a `cancelled`, `expired`, or `fail` notification for the same auction and solution. Charge once. See [penalty eligibility and corrections](#states). This evidence depends on BYOS's internal records, an accepted trust assumption.
+
+**Cancellation gas allowance.** A non-settlement debit is the frozen `c_l` plus `25,000 × auctionGasPrice`. `auctionGasPrice` is the bid's auction `effectiveGasPrice`, in wei per gas. The allowance approximates the driver's cancellation self-transfer cost; it does not need a mined cancellation receipt. Freeze the gas price, the cap, and the amount when the settlement attempt is first recorded. If a snapshot is missing or malformed, reconcile manually; do not use a later price. Success or revert evidence replaces an unsigned abandonment charge.
 
 **Infra failures are excluded.** A settlement that reverts because of BYOS's own orchestration — a trampoline missing after a deposit-transaction reorg, for instance — is BYOS's cost. The engine must distinguish "sub-solver route reverted" from "BYOS orchestration failed" before debiting.
 
@@ -960,7 +954,7 @@ When a proposal uses loose slippage (`minBuyAmount < quoteBuyAmount`) and the se
 
 The `delta` value is read from the `Executed` event emitted by the Trampoline in the settlement transaction receipt. The buy-token-to-native-token conversion uses the auction's reference price — the same price basis CoW uses to evaluate BYOS's solution quality. The buy token's reference price is frozen at `/solve` selection and retained in `proposals_log` for the penalty job.
 
-**Buffer accounting is ledger-based with threshold clearing.** Individual entries are not debited immediately. Instead, each entry is recorded in a `buffer_entries` table with its signed native-token amount. The outstanding balance for a sub-solver is the sum of all uncleared entries — positive entries (shortfalls) and negative entries (over-deliveries) naturally offset each other. When the outstanding balance exceeds `MIN_COLLATERAL / 5`, BYOS debits the full balance from escrow in a single transaction and marks all entries as cleared.
+**Buffer accounting is ledger-based with threshold clearing.** Individual entries are not debited immediately. Instead, each entry is recorded in a `buffer_entries` table with its signed native-token amount. The outstanding balance for a sub-solver is the sum of all uncleared entries — positive entries (shortfalls) and negative entries (over-deliveries) naturally offset each other. When the outstanding balance exceeds `MIN_COLLATERAL / 5`, BYOS requests the full outstanding balance from escrow in a single transaction and marks the exact batch of entries as cleared after confirmed collection. The batch closes also on a partial collection; BYOS absorbs the shortfall.
 
 The threshold prevents gas-inefficient micro-debits on small shortfalls and gives over-deliveries a chance to offset shortfalls within the same clearing cycle. A sub-solver that consistently over-delivers accumulates credits that reduce or eliminate future buffer debits. Over-delivery credits offset future shortfalls but are never paid out — they exist solely to avoid penalizing a sub-solver whose net delivery is on target.
 
@@ -992,7 +986,7 @@ Track B stays out of the proposal state machine: a ruling months later is an acc
 
 The 36h sub-solver window is tight, and sub-solvers without responsive operations may struggle. It is what remains after BYOS reserves the other 36h of its own 72h CoW window to process and relay.
 
-**Track B has an unrecoverable gap.** If the sub-solver has withdrawn, or the escrow is smaller than the claim, BYOS absorbs the difference.
+If the sub-solver has withdrawn or its collateral does not cover the claim, BYOS covers the amount it cannot recover ([collateral transfers](#collateral-transfers)).
 
 ### Attribution
 
@@ -1018,12 +1012,16 @@ The `reason` field on `debit` carries the settlement transaction hash for a Trac
 
 ## Residue
 
-> Decision inverted 2026-07-22. Previously, route output above the signed floor and unconsumed sell tokens stranded in the instance as sub-solver-reclaimable **residue**, behind `claimToken`/`claimTokens`. Three premises fell: fees and slippage are price wedges, so surplus parked in the settlement returns to the solver weekly rather than being lost; the sub-solver persona is a DEX or routing API compensated by its own venue fees inside the route, not by leftovers; and the replay exposure that made parked balances unsafe was closed by the submitter gate.
+**Residue is the sub-solver's property.** Tokens remaining on its Trampoline after execution — unconsumed sell tokens, intermediate dust, prefunded inventory, or unsent output — remain reclaimable through `claimToken`/`claimTokens`. This preserves working capital for Private Market Makers. The settlement balance-delta floor still protects delivery; tokens actually sent to settlement above the floor become BYOS-owned settlement slippage.
 
-**There is no residue.** `execute` sweeps the instance's full remaining balance of both trade tokens to `GPv2Settlement` and enforces `minBuyAmount` as a floor via the balance-delta check. The instance ends every settlement holding none of the trade tokens. Over-delivery and unconsumed sell tokens are BYOS-owned settlement slippage, returned weekly by CoW's accounting.
+**Sweeping is optional and signed.** `sweepToken(address token)` sends the instance's full ERC20 balance of `token` to `SETTLEMENT`. Only the instance itself can call it (`msg.sender == address(this)`); other callers revert with `Trampoline_OnlySelf`. To use it, the sub-solver signs an interaction that calls `sweepToken(token)` on its own instance, after the swap. BYOS cannot add this interaction after signing.
 
-**Claim functions exist for strays.** `claimToken` and `claimTokens` let the sub-solver withdraw tokens that land on the instance outside the settlement flow — intermediate-token dust, mistaken transfers, airdrops. Trade tokens are swept by `execute` and never strand; the claim functions cover only non-trade-token residuals. They are sub-solver-only and cannot reach funds that belong to the protocol or another sub-solver, because the instance is isolated and empty of trade tokens at rest. Preventing sub-solver-authored claims is the un-enumerable approval-fighting problem the topology decision already rejected, and the amounts are donations and dust. Never user funds, trade capital, buffers, or escrow, all of which are protected by settlement atomicity and the floor check.
+The function is `external` so the interaction loop can call it. An internal helper would need a sweep flag on `execute` and an extra check on every route.
 
-**In-route capture is tolerated.** A sub-solver can keep surplus by capturing it in-route before the sweep. That is bid-neutral: it touches only value above its own signed floor, which it could have kept by signing a higher floor. Guarding against it would reopen the filtered-approval arms race. The floor is the bid. A sub-solver signs the `minBuyAmount` it is sure to deliver, below its simulated route output, and margin sizing is its own tradeoff — too thin reverts and lands Track A debits, too thick loses auctions.
+The sweep uses SafeERC20. An empty balance causes no transfer and no event. A nonzero transfer emits `TokenSwept(token, amount)`; a failed transfer reverts the route. The floor check measures what settlement actually received. Native ETH is not supported.
 
-The instance is empty at rest; a planted approval over an empty contract drains nothing.
+**The sweep sends the full balance.** This includes older residue and tokens deposited after signing, so delivery can differ from simulation. Use an explicit transfer if you must keep a reserve.
+
+**Claims cover all tokens.** Only `SUB_SOLVER` can call `claimToken` or `claimTokens`. Use `BUY_ETH_ADDRESS` for native ETH. Claim promptly: planted approvals and other live signed proposals can spend unclaimed residue.
+
+**Deployment compatibility.** Older immutable instances do not have `sweepToken`. It needs a new deployment generation. The proposal schema does not change.

@@ -29,11 +29,11 @@ flowchart LR
     V -->|fail| R400[400 rejected + reason]
 ```
 
-`POST /proposals` checks the signature, expiry, escrow, order envelope, and simulation before returning. A `200` means the proposal is a candidate. A `400` means it failed validation or the auction is unavailable. Candidates remain in memory until selection; a restart loses them.
+`POST /proposals` checks the signature, expiry, escrow, order envelope, and simulation before returning. The envelope rejects same-asset orders with `NoSameAssetOrders`. A `200` means the proposal is a candidate. A `400` means it failed validation or the auction is unavailable. Candidates remain in memory until selection; a restart loses them.
 
 Before simulation, require `effectiveBalance >= MIN_COLLATERAL`. After simulation, check exposure against the available collateral. Admission is concurrent and can exceed escrow; see [collateral gates](design-document#collateral-gates-and-deployment-penalty-cap).
 
-For EOA sub-solvers the signature verification is a pure `ecrecover` — no RPC, no state. For contract sub-solvers (`subSolverAddress` present in the POST body) the service tries `ecrecover` first; if that does not match the declared address it falls back to one `eth_call` invoking `isValidSignature` on the contract. See [`#proposal-schema`](#proposal-schema).
+The service resolves the instance from the declared `subSolverAddress`, reads its domain, and verifies the signature with ECDSA or EIP-1271. See [proposal schema](design-document#proposal-schema).
 
 ### Solving (internal)
 
@@ -67,10 +67,14 @@ Every `OUTCOME_WORKER_INTERVAL_SECS` (default 60 seconds), check submitted propo
 Processes Track A debits and post-settlement buffer accounting:
 
 1. For each `settleFailed` / `SettlementReverted` proposal (including legacy null reasons with a settlement hash): fetch settlement tx receipt, compute `gas_used × effective_gas_price + frozen c_l`, call `escrow.debit(subSolver, amount, txHash)`.
-2. For each pending non-settlement debit: call `escrow.debit(subSolver, 0.1 × frozen c_l, orderUidHash)`.
-3. **Buffer ledger** — for each `Settled` proposal where `minBuyAmount < quoteBuyAmount` and no ledger entry exists yet: read the `Executed` event's `delta` from the settlement tx receipt, compute the signed gap (`quoteBuyAmount − delta`), convert to native token at the auction's reference price (stored in the `proposals_log` row), and insert a `buffer_entries` row. Positive entries mean under-delivery (debit); negative entries mean over-delivery (credit). Over-delivery credits offset future shortfalls but are never paid out. Then, for each affected sub-solver: sum uncleared entries. If the outstanding balance exceeds `MIN_COLLATERAL / 5`, debit the full balance from escrow in one transaction, mark all entries as cleared, and emit a `bufferDebited` audit event.
-4. After a Track A debit succeeds, set `proposals_log.penalty_tx_hash`. Keep the proposal status unchanged.
-5. Retry up to 10 times on transient failures, then park for operator investigation.
+2. For each eligible non-settlement attempt: call `escrow.debit(subSolver, frozen c_l + 25,000 × frozen auctionGasPrice, orderUidHash)`. Requires matching start and abandonment evidence. Retries use the stored amount; missing inputs go to reconciliation.
+3. **Buffer ledger** — for each `Settled` proposal where `minBuyAmount < quoteBuyAmount` and no ledger entry exists yet: read the `Executed` event's `delta` from the settlement tx receipt, compute the signed gap (`quoteBuyAmount − delta`), convert to native token at the auction's reference price (stored in the `proposals_log` row), and insert a `buffer_entries` row. Positive entries mean under-delivery (debit); negative entries mean over-delivery (credit). Over-delivery credits offset future shortfalls but are never paid out. Then, for each affected sub-solver: sum uncleared entries. If the outstanding balance exceeds `MIN_COLLATERAL / 5`, request collection of the full balance from escrow in one transaction, close the batch after confirmed collection even if partial, and emit a `bufferDebited` audit event with actual collection and shortfall. BYOS absorbs the shortfall without retaining debt.
+4. Confirm collection from exactly one `Debited` event from the configured Escrow, with matching sub-solver and reason. A partial or zero collection is a successful debit; do not retry for the shortfall. Missing, duplicate, or mismatched evidence goes to retry/reconciliation.
+5. Before finalizing the source, persist `debit_operations.collected_amount` and `shortfall`; `amount` stays the requested amount. For Track A, set `proposals_log.penalty_tx_hash` and keep the proposal status unchanged.
+6. Audit events use `amount` for the collected amount and add `requestedAmount` and `shortfall`. Older events may omit these fields.
+7. Retry up to 10 times on transient failures, then park for operator investigation.
+
+To recover a shortfall for penalties the sender incurred before a transfer, trace collateral through completed `Transfer` events. For each recipient, cap the debit at the lesser of the remaining shortfall and the collateral traced to that recipient; Escrow does not enforce this cap. Reduce the remaining shortfall by each `Debited.amount`. BYOS covers the rest.
 
 ## Proposal lifecycle
 
@@ -90,7 +94,7 @@ Terminal rows leave `proposals` immediately. Reads fall back to `proposals_log`,
 | `proposals_log` | Permanent proposal history, including terminal outcomes and auction prices |
 | `audit_events` | Append-only event history and dispute evidence |
 | `buffer_entries` | Signed delivery gaps; clear net debt above `MIN_COLLATERAL / 5` |
-| `debit_operations` | Durable escrow debit queue; `proposals_log.penalty_tx_hash` records completion |
+| `debit_operations` | Durable escrow debit queue; `amount` is requested liability, nullable `collected_amount` and `shortfall` hold receipt evidence; `proposals_log.penalty_tx_hash` records completion |
 | `settlement_attempts`, `settlement_attempt_members`, `settlement_notifications` | Attributed start, abandonment, and chain-outcome evidence |
 
 Audit events are written by a background worker after the proposal write commits. A crash between those writes can leave a state change without its audit event.
@@ -154,17 +158,5 @@ increase collateral available for gas or Track A penalties.
 
 ## Signed execution gas budget
 
-Every new proposal carries signed `gasLimit`. Preserve it through ingestion,
-candidate selection, execute encoding and permanent history. Store it as TEXT in
-both proposal tables; historical rows remain NULL. Never execute a historical
-signature against the new generation. API responses expose NULL for those rows.
-
-Decode `Executed(orderUidHash, delta, floor, ceiling, gasUsed)` for the new
-generation and retain the four-field legacy ABI for historical receipts. Sub-solver
-clients derive their signed budget from the simulated event's `gasUsed` with a 10%
-buffer, rounded up; do not substitute full-settlement `call.gasUsed`.
-Match emitter and signed amount terms when reading receipts; the event does not
-include gas usage or the signed limit. Historical receipt processing retains its
-factory configuration. Simulated full-settlement `gasUsed` continues to drive
-scoring, gas cuts and collateral independently of the execute-body budget.
+Every new proposal carries a signed `gasLimit`. Keep it unchanged through ingestion, selection, execute encoding, and history. Store it as TEXT; historical rows stay NULL. Decode the five-field `Executed` event for the new generation and keep the four-field ABI for historical receipts. Simulated full-settlement gas still drives scoring, gas cuts, and collateral.
 See [the budget definition](design-document#signed-execution-gas-budget).
