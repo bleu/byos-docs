@@ -34,8 +34,6 @@ You compute routes. BYOS bids them into CoW's auction under its own bonded solve
 
 When a settlement that carries your route fails on-chain, BYOS debits the cost from your escrow balance. **BYOS debits this amount without prior approval.** Read the terms in [`#penalties`](../design-document#penalties).
 
-**Cancellation risk.** Confirmed abandonment after submission starts also incurs a Track A debit: the proposal's frozen `c_l` plus a fixed allowance of 25,000 gas at the bid's auction `effectiveGasPrice`. This approximates the driver's cancellation self-transfer cost. It does not depend on a mined cancellation receipt. Ordinary auction losses and timeouts without the required driver evidence are not charged. See [Track A](../design-document#track-a).
-
 **The floor and the bid.** The contract reverts if settlement receives less than `minBuyAmount`. BYOS scores and prices the proposal with `min(simulationBuyAmount, quoteBuyAmount)`, then applies the gas cut. A higher quote cannot increase the bid above simulated output.
 
 **Loose slippage (sell orders only).** Set `minBuyAmount < quoteBuyAmount` only if you accept the delivery gap. BYOS records `quoteBuyAmount − delivered`, converted to native token, in your buffer ledger. Over-delivery creates a credit that offsets future shortfalls but is never paid out. BYOS debits the full outstanding balance above `MIN_COLLATERAL / 5`. Monitor `GET /buffer-balance`; its current `threshold` field reports `MIN_COLLATERAL`, so divide it by five for the clearing threshold. Buy orders require equal min and quote amounts.
@@ -48,7 +46,7 @@ When a settlement that carries your route fails on-chain, BYOS debits the cost f
 
 Deposit native token into the [Escrow](../design-document#escrow) for your address. Any address can fund a sub-solver address. Only the sub-solver address can withdraw.
 
-The deposit deploys your Trampoline at a deterministic address. Resolve it with `TrampolineFactory.addressOf(yourAddress)`. Wait until the deployment is finalized before submitting proposals: BYOS checks for code at that address in finalized chain state and returns `400 ProposalRejected` with reason `TrampolineNotFinalized` until it exists there. Retry after finality, refreshing any expired proposal. More collateral also increases your API rate limit.
+The deposit deploys your Trampoline at a deterministic address. Resolve it with `TrampolineFactory.addressOf(yourAddress)`. Wait until the deployment is finalized before you submit proposals. Until then, BYOS rejects proposals with `TrampolineNotFinalized`. More collateral also increases your API rate limit.
 
 Keep enough effective balance for both collateral checks:
 
@@ -174,7 +172,7 @@ To replace a route, cancel the earlier candidate and submit a new proposal with 
 | `SolverOutbid` | None | The submitted proposal was lost to an external solver (on-chain Trade event found). Resubmit or move to the next order. |
 | `Lost/UnknownOutput` | None (provisional) | The outcome worker found no driver outcome within the window and no on-chain trade. May be corrected by a late driver notification. |
 | Settlement reverted on-chain | [Track A](../design-document#track-a) debit | BYOS debits your escrow immediately. You have a 72-hour dispute window. |
-| Settlement started, then abandoned | 10% of frozen `c_l`, once | Debit requires matching driver start and abandonment evidence. You have a 72-hour dispute window. |
+| Settlement started, then abandoned | Frozen `c_l` + 25,000 gas at the auction gas price, once | Debit requires matching driver start and abandonment evidence. You have a 72-hour dispute window. |
 <!-- | CoW raised an EBBO or fairness claim | [Track B](../design-document#track-b) passthrough | BYOS freezes your balance and sends you the certificate and evidence. | -->
 
 ### Rate limits: `429` and `503`
