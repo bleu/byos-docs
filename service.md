@@ -101,7 +101,7 @@ Audit events are written by a background worker after the proposal write commits
 
 ## Scoring
 
-`score = surplus - gas`. Calculate surplus from `effectiveBuyAmount = min(simulationBuyAmount, quoteBuyAmount)` and the order's limit, using auction reference prices. Gas is the simulated estimate plus the configured overhead, multiplied by the auction gas price. The driver applies protocol fees and scores the encoded solution again.
+`score = surplus - gas`. Calculate surplus from `effectiveBuyAmount = min(simulationBuyAmount, quoteBuyAmount)` and the order's limit, using auction reference prices. Gas is the signed-allowance estimate plus the 30,000 gas buffer, multiplied by the auction gas price. The driver applies protocol fees and scores the encoded solution again.
 
 Gas profitability is mandatory. The service no longer supports the `USE_GAS_PROFITABILITY` opt-out.
 
@@ -110,7 +110,8 @@ Gas profitability is mandatory. The service no longer supports the `USE_GAS_PROF
 Keep the estimated settlement gas cost in sell-token atoms:
 
 ```
-cut_in_wei = (gas_used + gas_overhead) * effective_gas_price
+estimated_gas = simulated_transaction_gas + (signed_gas_limit - simulated_execute_gas)
+cut_in_wei = (estimated_gas + 30_000) * effective_gas_price
 cut_in_sell_tokens = ceil(cut_in_wei * 10^18 / sell_token_price)
 ```
 
@@ -158,5 +159,5 @@ increase collateral available for gas or Track A penalties.
 
 ## Signed execution gas budget
 
-Every new proposal carries a signed `gasLimit`. Keep it unchanged through ingestion, selection, execute encoding, and history. Store it as TEXT; historical rows stay NULL. Decode the five-field `Executed` event for the new generation and keep the four-field ABI for historical receipts. Simulated full-settlement gas still drives scoring, gas cuts, and collateral.
+Every new proposal carries a signed `gasLimit`. Keep it unchanged through ingestion, selection, execute encoding, and history. Store it as TEXT; historical rows stay NULL. Decode the five-field `Executed` event for the new generation and keep the four-field ABI for historical receipts. Preserve raw full-settlement `gasUsed` separately from `estimatedGas = gasUsed + (gasLimit - Executed.gasUsed)`. Use estimatedGas plus the 30,000 buffer for scoring, gas cuts, profitability and new-proposal collateral. Preserve simulated refunds; the outside-body residual can be negative. Estimated values are decimal TEXT, without backfilling historical financial terms. No unused-allowance rebate or extra service-level gas-budget cap is applied. Driver headroom remains separate from this pricing policy.
 See [the budget definition](design-document#signed-execution-gas-budget).

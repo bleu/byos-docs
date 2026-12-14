@@ -53,7 +53,7 @@ The deposit deploys your Trampoline at a deterministic address. Resolve it with 
 Keep enough effective balance for both collateral checks:
 
 1. Hold at least `MIN_COLLATERAL`, the deployment's fixed minimum.
-2. Cover the current proposal plus all your submitted proposals: `sum(c_l + simulatedGas × gasPrice) <= effectiveBalance − max(outstandingBufferBalance, 0)`.
+2. Cover the current proposal plus all your submitted proposals: `sum(c_l + (estimatedGas + 30_000) × gasPrice) <= effectiveBalance − max(outstandingBufferBalance, 0)`.
 
 For each proposal, `c_l = min(sellValueNative × COLLATERAL_RATIO_BPS / 10_000, MIN_COLLATERAL)`, rounded down. Positive buffer liabilities reduce available collateral; negative credits cannot cover gas or penalties. Other in-memory candidates are excluded. On `ExposureCapExceeded`, add collateral or wait for submitted proposals to complete. See [collateral gates](../design-document#collateral-gates-and-deployment-penalty-cap).
 
@@ -124,7 +124,7 @@ Do not add the order's own pre/post hooks to your route. BYOS includes them in s
 
 ### Execution gas budget
 
-Sign a positive `gasLimit` in every proposal. Simulate with a high provisional limit, read `gasUsed` from your Trampoline's `Executed` event, and re-sign with `ceil(gasUsed * 110 / 100)`. Do not use the whole-settlement `call.gasUsed`. If execution uses more than `gasLimit`, the settlement reverts. See [signed execution gas budget](../design-document#signed-execution-gas-budget).
+Sign a positive `gasLimit` in every proposal. Simulate with a high provisional limit, read `gasUsed` from your Trampoline's `Executed` event, and re-sign with `ceil(gasUsed * 110 / 100)`. Do not use the whole-settlement `call.gasUsed`. If execution uses more than `gasLimit`, the settlement reverts. BYOS prices the full signed allowance, not only the observed execute gas: `estimatedGas = simulatedTransactionGas + gasLimit - simulatedExecuteGas`, plus a separate 30,000 buffer. A larger allowance reduces competitiveness and increases collateral exposure. Unused priced allowance is not rebated. Expected simulation refunds are retained. The driver's transaction gas limit is independent and may be reached before your signed allowance. See [signed execution gas budget](../design-document#signed-execution-gas-budget).
 
 ### Headroom
 
