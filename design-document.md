@@ -985,7 +985,7 @@ The threshold prevents gas-inefficient micro-debits on small shortfalls and give
 
 Retain gross positive, gross negative and net slippage totals from recorded delivery history, including cleared entries. In these totals positive means over-delivery; the existing buffer entry sign remains positive for an under-delivery liability. Preserve retained evidence after live proposal cleanup and do not invent previously discarded history. These totals do not offset revert or non-settlement penalties.
 
-Sub-solvers can inspect their running buffer balance and `slippage` totals (`positiveAmount`, `negativeAmount`, `netAmount`, all native-token wei strings) via `GET /buffer-balance` ([`#proposal-api`](#proposal-api)).
+Sub-solvers can inspect their running buffer balance and `slippage` totals (`positiveAmount`, `negativeAmount`, `netAmount`, all native-token wei strings), plus the separate `pendingPenaltyBalance`, via `GET /buffer-balance` ([`#proposal-api`](#proposal-api)).
 
 This accounting runs in the same background job as Track A debits. It processes all `Settled` proposals, including equal floor and quote. The API `threshold` reports the actual delivery collection threshold, `MIN_COLLATERAL / 5`.
 

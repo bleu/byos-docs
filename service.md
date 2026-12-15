@@ -75,6 +75,8 @@ Processes Track A liabilities, collection and successful delivery accounting:
 5. A new confirmed shortfall persists a global Escrow pause incident and sends Slack notifications. Do not automatically freeze or unfreeze addresses. Unpause is manual. Bidding, settlement, deposits and debits continue under normal collateral checks.
 6. Pause recovery is independent of Slack availability. Concurrent shortfalls share one pending pause action. Old completed incidents do not reactivate after manual unpause; a new shortfall can request a new pause.
 7. A confirmed reverted debit is not automatically retried or replaced. Save its transaction hash, block number/timestamp, calldata, from and to, then alert Slack for manual reconciliation. Keep liability reserved. A reverted debit alone does not trigger a pause. Unknown broadcasts recover their original bytes with bounded attempts; a reverted pause needs manual action too.
+Alert when a debit recovery budget is exhausted, without pausing merely for that failure. Unsigned or uncertain operations have no confirmed block evidence; do not invent receipt fields.
+
 8. Use durable operator nonce reservations and stable financial audit identities across replicas. The admin incident page exposes source amounts, response status and transaction evidence, filterable by sub-solver.
 
 V1 does not automatically trace recipient collateral. Any manual recipient recovery must respect the traced collateral cap. Delayed transfers reduce immediate evasion but cannot guarantee recovery through arbitrary outages. Supported replicas share all financial stores and the operator identity; independent databases controlling the same Escrow/operator are unsupported.
