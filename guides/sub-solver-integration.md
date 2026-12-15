@@ -12,7 +12,7 @@ You need an address, collateral in the Escrow, and an EIP-712 signer. You do not
 
 - **Collateral.** Fund the Escrow to at least the deployment minimum and cover the total exposure of your submitted proposals plus each new proposal.
 - **Order selection.** Discover orders through the orderbook or auction forwarding. Build a route that executes from your Trampoline and delivers buy tokens to `GPv2Settlement`.
-- **Amounts.** Set `minBuyAmount` to the settlement output your route guarantees. Use `quoteBuyAmount = minBuyAmount` unless you accept loose slippage on sell orders. Output below the floor reverts; output below the quote can create a buffer liability. For buy orders, both amounts must be equal.
+- **Amounts.** Set `minBuyAmount` to the settlement output your route guarantees. V1 requires `quoteBuyAmount = minBuyAmount` for both order kinds. Output below the floor reverts; successful delivery is still observed defensively.
 - **Income.** BYOS does not forward CoW solver rewards. Collect your fee inside the route. Output sent to settlement above your commitment does not become your fee.
 <!-- - **Responding to Track B claims** within the 36-hour challenge window. Claims can arrive months after a trade. -->
 
@@ -32,17 +32,17 @@ Use [Staging deployments](../reference/deployments) for endpoints, contract addr
 
 You compute routes. BYOS bids them into CoW's auction under its own bonded solver seat. BYOS submits the settlement and takes the consequences from the protocol.
 
-When a settlement that carries your route fails on-chain, BYOS debits the cost from your escrow balance. **BYOS debits this amount without prior approval.** If your collateral is insufficient, BYOS collects what remains and absorbs the difference. It does not charge the difference against a later deposit. Read the terms in [`#penalties`](../design-document#penalties).
+When a settlement that carries your route fails on-chain, BYOS records a penalty liability against your escrow collateral. It accumulates revert and confirmed non-settlement liabilities, then collects at `MIN_COLLATERAL / 5` or earlier if available collateral falls below minimum. Pending penalties reduce available collateral before collection; there is no age-based collection. **BYOS debits this amount without prior approval.** If your collateral is insufficient, BYOS collects what remains and absorbs the difference. It does not charge the difference against a later deposit. Read the terms in [`#penalties`](../design-document#penalties).
 
 **Received collateral carries penalty risk.** BYOS can debit Escrow tokens you receive for penalties the sender incurred before the transfer, up to the amount traced to you. See [collateral transfers](../design-document#collateral-transfers).
 
 **The floor and the bid.** The contract reverts if settlement receives less than `minBuyAmount`. BYOS scores and prices the proposal with `min(simulationBuyAmount, quoteBuyAmount)`, then applies the gas cut. A higher quote cannot increase the bid above simulated output.
 
-**Loose slippage (sell orders only).** Set `minBuyAmount < quoteBuyAmount` only if you accept the delivery gap. BYOS records `quoteBuyAmount − delivered`, converted to native token, in your buffer ledger. Over-delivery creates a credit that offsets future shortfalls but is never paid out. BYOS requests the full outstanding balance above `MIN_COLLATERAL / 5`. Monitor `GET /buffer-balance`; its current `threshold` field reports `MIN_COLLATERAL`, so divide it by five for the clearing threshold. Buy orders require equal min and quote amounts.
+**V1 signed amounts.** Set `minBuyAmount == quoteBuyAmount` for every proposal. Both service slippage limits are fixed to zero at startup. The configurable feature code remains for future use but cannot be enabled in v1. BYOS still observes actual delivery and records overall positive and negative slippage separately from penalty liabilities. `GET /buffer-balance` reports retained lifetime `slippage` totals and the actual delivery clearing threshold. These delivery totals do not automatically offset penalties.
 
 **Provider slippage.** Fynd and Binance use the provider's guaranteed minimum for both signed buy amounts. Their swap slippage settings do not create a min/quote gap. Their default provider tolerance is 50 bps, or 5 bps for configured correlated assets.
 
-**Slippage limits.** BYOS enforces two per-proposal caps on the gap between `quoteBuyAmount` and `minBuyAmount`: `MAX_PROPOSAL_SLIPPAGE_BPS` (maximum gap as a fraction of `quoteBuyAmount`, in basis points) and `MAX_PROPOSAL_SLIPPAGE_NATIVE` (maximum gap in native token value). Proposals that exceed either limit are rejected at ingestion. See [Staging deployments](../reference/deployments) for the current values on each chain.
+**Slippage limits.** BYOS enforces two per-proposal caps on the gap between `quoteBuyAmount` and `minBuyAmount`: `MAX_PROPOSAL_SLIPPAGE_BPS` (maximum gap as a fraction of `quoteBuyAmount`, in basis points) and `MAX_PROPOSAL_SLIPPAGE_NATIVE` (maximum gap in native token value). V1 defaults both to zero and rejects nonzero startup configuration. Proposals with a gap are rejected at ingestion.
 
 ## 2. Deposit collateral
 
@@ -252,7 +252,7 @@ Before you go live, make sure that:
 - [ ] Your `validUntil` value is within the ingestion cap.
 - [ ] Your route leaves headroom above the user's limit for the gas cut and the driver's fee shift.
 - [ ] For buy orders, `minBuyAmount == quoteBuyAmount == order.buyAmount`.
-- [ ] For sell orders using loose slippage, you understand the escrow charge for the gap between `quoteBuyAmount` and the actual delivery. Monitor with `GET /buffer-balance`.
+- [ ] Both signed buy amounts are equal. Monitor recorded delivery slippage with `GET /buffer-balance`; it is separate from penalty liabilities.
 - [ ] If you are a private MM, your inventory is held in your own contract with an approval to your Trampoline — not deposited directly in the Trampoline instance.
 - [ ] For partially fillable orders, your `sellAmount` does not exceed the remaining fillable amount, and both buy amounts satisfy the scaled limit price.
 - [ ] You have a polling loop that resubmits (not fire-and-forget).
