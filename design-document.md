@@ -216,7 +216,7 @@ BYOS does not admit same-asset orders, including same-token hook orders. The del
 
 The proposal carries two signed buy-amount fields. `minBuyAmount` is the floor — the hard revert threshold the delta check enforces on-chain. `quoteBuyAmount` is the ceiling — the clearing-price commitment BYOS uses for scoring, gas-cut sizing, and settlement encoding. When `minBuyAmount` equals `quoteBuyAmount`, the behavior is the same as a fixed-amount proposal.
 
-**Sell orders.** `sellAmount` equals the order's sell amount. When a sub-solver sets `minBuyAmount` lower than `quoteBuyAmount`, the sub-solver opts into loose slippage. The delta check enforces `minBuyAmount`. The clearing price uses `quoteBuyAmount`. The validation envelope enforces `order.buyAmount <= minBuyAmount <= quoteBuyAmount`.
+**Sell orders.** `sellAmount` equals the order's sell amount. V1 service configuration requires `minBuyAmount == quoteBuyAmount`. The retained contract/validation model can express a gap for a future policy: when a sub-solver sets `minBuyAmount` lower than `quoteBuyAmount`, the sub-solver opts into loose slippage. The delta check enforces `minBuyAmount`. The clearing price uses `quoteBuyAmount`. The validation envelope enforces `order.buyAmount <= minBuyAmount <= quoteBuyAmount`.
 
 After a successful settlement, if the route delivered less than `quoteBuyAmount`, the difference is charged against the sub-solver's escrow. This is not a penalty — it mirrors how CoW charges BYOS for the same gap. The difference `quoteBuyAmount − delta` is converted to native token at the auction's reference price and debited from escrow. If the route over-delivers (`delta > quoteBuyAmount`), the over-delivery is recorded as a credit that offsets future shortfalls but is never paid out.
 
@@ -310,7 +310,7 @@ All-or-nothing eliminates balance fragmentation and the withdraw-after-known-rev
 
 **Pause** is global and operator-triggered. It blocks transfer requests, transfer execution, and withdrawal execution. Deposits, debit collection, and request cancellations stay available during a pause.
 
-The incident response flow is: pause, trace tainted addresses through `Transfer` event history, freeze each identified address, unpause so legitimate sub-solvers resume, then debit the frozen addresses at leisure. The pause window should be minutes. Deposits stay open throughout.
+A newly confirmed collection shortfall triggers a global Escrow pause and an operator alert. The service does not automatically freeze or unfreeze individual addresses. Unpause is manual. Pausing blocks collateral transfers and withdrawal execution, but BYOS continues bidding and settling under normal collateral checks; deposits and operator debits remain available. A top-up does not automatically unpause. A frozen address is not automatically barred from bidding, because it can be frozen for unrelated reasons.
 
 **Reserve and FX policy is off-chain.** There is no on-chain reserve multiplier. For Track B, the service converts the claim amount to a native-token equivalent via CoW's quote API, the operator debits that amount, and the service tracks a 5× reserve off-chain against pending claims, reducing the sub-solver's service-level effective balance. That buffer covers token appreciation over an investigation window of up to three months; beyond 5×, BYOS absorbs the tail. The multiplier is a service parameter, tunable without a contract change.
 
@@ -324,7 +324,7 @@ After the transfer cooldown, anyone can call `executeTransfer(sender, id)` with 
 
 At request and execution, Escrow must be unpaused, both accounts must be unfrozen, and neither account can have a pending withdrawal. The sender's balance must cover the full amount. If the balance drops below that amount, the request stays open but cannot execute. The sender can cancel the request or add collateral.
 
-A recipient can lose collateral for penalties the sender incurred before the transfer. For each recipient, the BYOS service must cap recovery at the lesser of the remaining shortfall and the collateral traced to that recipient. Escrow does not trace collateral or enforce this cap.
+A recipient can lose collateral for penalties the sender incurred before the transfer. Any manual recovery from a recipient must be capped at the lesser of the remaining shortfall and the collateral traced to that recipient. Escrow does not trace collateral or enforce this cap. V1 does not automatically trace and debit recipients; the operator reviews the incident after a global pause. Transfer cooldowns reduce immediate evasion but do not guarantee recovery through an arbitrarily long service outage.
 
 ### Escrow interface
 
@@ -758,8 +758,10 @@ native cap: gap × nativePrice > MAX_PROPOSAL_SLIPPAGE_NATIVE × 10^18
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MAX_PROPOSAL_SLIPPAGE_BPS` | `100` | Max gap as basis points of `quoteBuyAmount` |
-| `MAX_PROPOSAL_SLIPPAGE_NATIVE` | `1000000000000000000` (1 ETH) | Max gap in native-token wei |
+| `MAX_PROPOSAL_SLIPPAGE_BPS` | `0` | Max gap as basis points of `quoteBuyAmount` |
+| `MAX_PROPOSAL_SLIPPAGE_NATIVE` | `0` | Max gap in native-token wei |
+
+V1 requires both limits to be zero. A nonzero value stops startup with a configuration error. Keep the gap-check and delivery-accounting code for future use, but new proposals must sign equal floor and quote amounts. Selection must also exclude loose candidates retained across cutover. Before enabling the feature later, review delivery-gap collateral exposure again.
 
 ## Solver engine
 
@@ -878,9 +880,9 @@ CoW's own framework has four enforcement layers ([`reference/cow-solver-slashing
 
 | Scenario | Track | Amount | Timing | Dispute | Arbiter |
 |---|---|---|---|---|---|
-| Settlement reverts on-chain | A | `gas + c_l` | immediate debit | 72h | BYOS |
-| Settlement misses block deadline without a mined settlement | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | immediate debit | 72h | BYOS |
-| Confirmed abandonment after submission started | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | immediate debit | 72h | BYOS |
+| Settlement reverts on-chain | A | `gas + c_l` | buffered collection | 72h | BYOS |
+| Settlement misses block deadline without a mined settlement | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | buffered collection | 72h | BYOS |
+| Confirmed abandonment after submission started | A (non-settlement) | `c_l + 25,000 × auctionGasPrice` | buffered collection | 72h | BYOS |
 | EBBO / unfair pricing | B | CoW certificate amount | freeze on receipt | 36h | CoW core team |
 | Catch-all malicious behavior | B | CoW-determined amount | freeze on receipt | 36h | CoW core team |
 
@@ -890,9 +892,19 @@ Track A and Track B penalties for the same settlement **stack**. There is no cre
 
 **Minimum escrow balance** is a flat floor; the separate cumulative collateral gate covers estimated pricing gas and penalty exposure as described below.
 
-**On shortfall**, BYOS can recover the event's `shortfall` from [recipients of transferred collateral](#collateral-transfers). BYOS covers the rest. A confirmed partial collection completes the chargeable event; BYOS does not charge the shortfall again after a top-up. A sub-solver with zero collateral is ineligible. There is no permanent ban or debt tracking.
+**On shortfall**, record requested liability, actual collection and the recorded collection shortfall separately. A confirmed partial or zero collection closes that collection and requests the global pause described above. The shortfall is historical unrecovered liability, not outstanding debt against later deposits. It need not equal cash spent because the requested liability can include a penalty component. A sub-solver with zero collateral is ineligible; a funded address can bid under ordinary collateral checks even while Escrow is paused or the address is frozen. Manual recipient recovery remains subject to the [traced collateral cap](#collateral-transfers).
 
 Deployments adopt this collateral policy through an announced service and database migration. Announce the parameters before accepting proposals. Keep historical charges unchanged. Later policy changes also require an announced migration. The escrow contract remains immutable.
+
+### Penalty accumulation and collection
+
+Computed revert and evidence-backed non-settlement penalties accumulate in one off-chain penalty ledger per sub-solver. Preserve each source's immutable amount, gas-price/cap snapshots and evidence. Delivery slippage is accounted separately and does not offset penalty liabilities.
+
+Collect the full outstanding penalty balance when it reaches or exceeds `MIN_COLLATERAL / 5`. Collect below that threshold when pending penalties reduce available collateral below `MIN_COLLATERAL`. Do not collect solely because a liability is old. Pending liabilities remain reserved while collection is pending or needs reconciliation.
+
+Batch membership and amount must commit atomically. Record each financial source once. Late outcomes cancel unsigned invalid abandonment sources; conflicts with reserved nonces or signed transactions require reconciliation. Do not construct a second charge while an earlier outcome is uncertain. Preserve existing signed operations and amounts during cutover.
+
+A confirmed reverted escrow debit is not automatically retried or replaced. Persist its transaction hash, block number, block timestamp, calldata, from and to for manual review and Slack reporting. A failed or uncertain debit alone does not trigger a pause. Recover pending/unknown broadcasts with their original bytes, within the existing retry budget. Pause recovery also preserves original bytes; a confirmed reverted pause needs manual reconciliation. Never automatically unpause.
 
 ### Collateral gates and deployment penalty cap
 
@@ -914,9 +926,11 @@ runs after simulation and requires:
 
 ```
 currentExposure + sum(submitted sibling exposures)
-    <= effectiveBalance - max(outstandingBufferBalance, 0)
+    <= effectiveBalance - max(outstandingBufferBalance, 0) - pendingPenaltyBalance
 exposure = c_l + (estimatedGas + 30_000) * gasPrice
 ```
+
+When pending penalties are positive, adjusted collateral must also remain at least `MIN_COLLATERAL`. Include eligible abandonment evidence and legacy pending operations before their ledger handoff; do not create a reservation gap. Recorded collection changes the shared balance-cache revision, and candidates validated before collection must be resubmitted.
 
 Equality passes. Count the current candidate once, using its estimated pricing gas plus the buffer.
 Include submitted proposals for the same sub-solver. Other in-memory candidates
@@ -941,7 +955,7 @@ Routine, fast, provable.
 | Stage | Actor | What happens | Timing |
 |---|---|---|---|
 | Trigger | chain | settlement reverts, misses its deadline, or BYOS abandons it after winning | T₀ |
-| Debit | BYOS | operator calls `debit(S, amount, reason)` for `gas + c_l`, or `c_l + 25,000 × auctionGasPrice` for non-settlement | T₀ + seconds |
+| Accumulate and collect | BYOS | record the source liability, then request the exact batch total with `debit` | threshold or low-collateral trigger |
 | Dispute | sub-solver | 72h window on narrow grounds: wrong attribution, missing required failure evidence, or an amount exceeding the applicable formula | 72h |
 | Resolution | BYOS | reviews and decides, unilaterally | after the window |
 
@@ -955,7 +969,7 @@ Track A is BYOS-unilateral. For mined reverts, the inputs are on-chain verifiabl
 
 ### Post-settlement buffer accounting
 
-When a proposal uses loose slippage (`minBuyAmount < quoteBuyAmount`) and the settlement succeeds, the difference between the clearing-price commitment and the actual delivery must be accounted for. This is not a penalty — it mirrors the charge or credit that CoW applies to BYOS for the same settlement.
+Observe delivery for every successful settlement, including equal floor/quote proposals. V1 enforces equal signed amounts, so delivery below the quote should fail the floor check. Keep negative-slippage observation and the existing delivery accounting mechanisms as a defensive measure and for legacy proposals. Delivery slippage is not a penalty and remains separate from the penalty ledger.
 
 | Delivery vs ceiling | Ledger entry | Sign |
 |---|---|---|
@@ -969,9 +983,11 @@ The `delta` value is read from the `Executed` event emitted by the Trampoline in
 
 The threshold prevents gas-inefficient micro-debits on small shortfalls and gives over-deliveries a chance to offset shortfalls within the same clearing cycle. A sub-solver that consistently over-delivers accumulates credits that reduce or eliminate future buffer debits. Over-delivery credits offset future shortfalls but are never paid out — they exist solely to avoid penalizing a sub-solver whose net delivery is on target.
 
-Sub-solvers can inspect their running buffer balance via `GET /buffer-balance` ([`#proposal-api`](#proposal-api)).
+Retain gross positive, gross negative and net slippage totals from recorded delivery history, including cleared entries. In these totals positive means over-delivery; the existing buffer entry sign remains positive for an under-delivery liability. Preserve retained evidence after live proposal cleanup and do not invent previously discarded history. These totals do not offset revert or non-settlement penalties.
 
-This accounting runs in the same background job as Track A debits. It processes `Settled` proposals where `minBuyAmount < quoteBuyAmount`.
+Sub-solvers can inspect their running buffer balance and `slippage` totals (`positiveAmount`, `negativeAmount`, `netAmount`, all native-token wei strings), plus the separate `pendingPenaltyBalance`, via `GET /buffer-balance` ([`#proposal-api`](#proposal-api)).
+
+This accounting runs in the same background job as Track A debits. It processes all `Settled` proposals, including equal floor and quote. The API `threshold` reports the actual delivery collection threshold, `MIN_COLLATERAL / 5`.
 
 ### Track B
 
@@ -1036,3 +1052,13 @@ The sweep uses SafeERC20. An empty balance causes no transfer and no event. A no
 **Claims cover all tokens.** Only `SUB_SOLVER` can call `claimToken` or `claimTokens`. Use `BUY_ETH_ADDRESS` for native ETH. Claim promptly: planted approvals and other live signed proposals can spend unclaimed residue.
 
 **Deployment compatibility.** Older immutable instances do not have `sweepToken`. It needs a new deployment generation. The proposal schema does not change.
+
+### Replica and operator transaction safety
+
+Supported replicas share Postgres, Redis, chain, Escrow and operator account. Independent databases controlling the same Escrow/operator are unsupported. Source uniqueness, exact batch reservations and operator nonce reservations are durable across replicas and restart. Keep signed bytes before broadcast; late owners cannot construct an independent second charge.
+
+Debit and pause transactions use the RPC gas estimate plus 50,000 gas, with a 150,000 gas floor. This covers state changes such as a permissionless accumulated-debit sweep between estimation and inclusion. It is a transaction execution limit, not an added penalty or gas-cut charge. Only actual gas used is paid. The signed route gas budget retains its separate post-execution check.
+
+Financial audit events have stable source identities and a durable outbox. Persist collection and incident evidence before source finalization. Slack failure must not prevent a pause; completed incidents must not re-pause after manual unpause. A new shortfall can request a new pause.
+
+Forward identified auctions at most once per ten-minute forwarding window across replicas. Reject outgoing redirects and bound request duration by the deadline and 30 seconds. Preserve independent quote requests. Older auction-state and gas-price writes cannot replace newer ones. Read shared auction state across replicas; retain the latest auction ID after cleanup. Resetting driver auction IDs needs coordinated maintenance of the Redis/database markers.

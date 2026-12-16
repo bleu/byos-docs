@@ -31,6 +31,8 @@ flowchart LR
 
 `POST /proposals` checks the signature, expiry, escrow, order envelope, and simulation before returning. The envelope rejects same-asset orders with `NoSameAssetOrders`. A `200` means the proposal is a candidate. A `400` means it failed validation or the auction is unavailable. Candidates remain in memory until selection; a restart loses them.
 
+Both proposal slippage limits default to zero and must remain zero in v1; nonzero configuration stops startup. Observe delivery even when signed minimum and quote are equal.
+
 Before simulation, require `effectiveBalance >= MIN_COLLATERAL`. After simulation, check exposure against the available collateral. Admission is concurrent and can exceed escrow; see [collateral gates](design-document#collateral-gates-and-deployment-penalty-cap).
 
 The service resolves the instance from the declared `subSolverAddress`, reads its domain, and verifies the signature with ECDSA or EIP-1271. See [proposal schema](design-document#proposal-schema).
@@ -64,17 +66,20 @@ Every `OUTCOME_WORKER_INTERVAL_SECS` (default 60 seconds), check submitted propo
 
 ### Penalty loop
 
-Processes Track A debits and post-settlement buffer accounting:
+Processes Track A liabilities, collection and successful delivery accounting:
 
-1. For each `settleFailed` / `SettlementReverted` proposal (including legacy null reasons with a settlement hash): fetch settlement tx receipt, compute `gas_used × effective_gas_price + frozen c_l`, call `escrow.debit(subSolver, amount, txHash)`.
-2. For each eligible non-settlement attempt: call `escrow.debit(subSolver, frozen c_l + 25,000 × frozen auctionGasPrice, orderUidHash)`. Requires matching start and abandonment evidence. Retries use the stored amount; missing inputs go to reconciliation.
-3. **Buffer ledger** — for each `Settled` proposal where `minBuyAmount < quoteBuyAmount` and no ledger entry exists yet: read the `Executed` event's `delta` from the settlement tx receipt, compute the signed gap (`quoteBuyAmount − delta`), convert to native token at the auction's reference price (stored in the `proposals_log` row), and insert a `buffer_entries` row. Positive entries mean under-delivery (debit); negative entries mean over-delivery (credit). Over-delivery credits offset future shortfalls but are never paid out. Then, for each affected sub-solver: sum uncleared entries. If the outstanding balance exceeds `MIN_COLLATERAL / 5`, request collection of the full balance from escrow in one transaction, close the batch after confirmed collection even if partial, and emit a `bufferDebited` audit event with actual collection and shortfall. BYOS absorbs the shortfall without retaining debt.
-4. Confirm collection from exactly one `Debited` event from the configured Escrow, with matching sub-solver and reason. A partial or zero collection is a successful debit; do not retry for the shortfall. Missing, duplicate, or mismatched evidence goes to retry/reconciliation.
-5. Before finalizing the source, persist `debit_operations.collected_amount` and `shortfall`; `amount` stays the requested amount. For Track A, set `proposals_log.penalty_tx_hash` and keep the proposal status unchanged.
-6. Audit events use `amount` for the collected amount and add `requestedAmount` and `shortfall`. Older events may omit these fields.
-7. Retry up to 10 times on transient failures, then park for operator investigation.
+1. Record each computed revert or evidence-backed non-settlement source once in the penalty ledger. Retain source amounts and snapshots. Existing signed operations keep their original recovery path.
+2. Collect the full pending penalty balance at `>= MIN_COLLATERAL / 5`, or earlier if penalties reduce available collateral below minimum. No age trigger. Reserve pending liabilities before collection and through uncertain outcomes or reconciliation.
+3. Observe authenticated `Executed` delivery for every settled proposal. Retain signed delivery entries and gross positive, gross negative and net totals independently of penalties, including equal-amount proposals and cleared history. Preserve the delivery ledger's existing `> MIN_COLLATERAL / 5` clearing rule.
+4. Select exact batch members and amount atomically. Confirm collection from one matching Escrow `Debited` event. Persist requested amount, actual collection and recorded collection shortfall before source finalization. A partial or zero collection closes the collection; it is not debt against future deposits.
+5. A new confirmed shortfall persists a global Escrow pause incident and sends Slack notifications. Do not automatically freeze or unfreeze addresses. Unpause is manual. Bidding, settlement, deposits and debits continue under normal collateral checks.
+6. Pause recovery is independent of Slack availability. Concurrent shortfalls share one pending pause action. Old completed incidents do not reactivate after manual unpause; a new shortfall can request a new pause.
+7. A confirmed reverted debit is not automatically retried or replaced. Save its transaction hash, block number/timestamp, calldata, from and to, then alert Slack for manual reconciliation. Keep liability reserved. A reverted debit alone does not trigger a pause. Unknown broadcasts recover their original bytes with bounded attempts; a reverted pause needs manual action too.
+Alert when a debit recovery budget is exhausted, without pausing merely for that failure. Unsigned or uncertain operations have no confirmed block evidence; do not invent receipt fields.
 
-To recover a shortfall for penalties the sender incurred before a transfer, trace collateral through completed `Transfer` events. For each recipient, cap the debit at the lesser of the remaining shortfall and the collateral traced to that recipient; Escrow does not enforce this cap. Reduce the remaining shortfall by each `Debited.amount`. BYOS covers the rest.
+8. Use durable operator nonce reservations and stable financial audit identities across replicas. The admin incident page exposes source amounts, response status and transaction evidence, filterable by sub-solver.
+
+V1 does not automatically trace recipient collateral. Any manual recipient recovery must respect the traced collateral cap. Delayed transfers reduce immediate evasion but cannot guarantee recovery through arbitrary outages. Supported replicas share all financial stores and the operator identity; independent databases controlling the same Escrow/operator are unsupported.
 
 ## Proposal lifecycle
 
