@@ -786,7 +786,7 @@ BYOS's score is a **pre-ranking**: it decides which proposals deserve the driver
 
 ### Selection
 
-One winner per order UID, filtered and ranked at `/solve` time with local computation only — no RPC, no simulation:
+BYOS returns up to one bid per order UID. Selection uses cached auction inputs and a Postgres collateral check. Selection performs no RPC or simulation.
 
 1. Expiry: `validUntil > now`.
 2. Order liveness: the order UID is present in the auction.
@@ -794,9 +794,9 @@ One winner per order UID, filtered and ranked at `/solve` time with local comput
 4. Amount matching against the auction's order state.
 5. Score rank by `surplus - gas`, using cached gas and the auction's prices.
 6. Gas cut sizing; drop the proposal if taking the cut would breach the user's signed limit.
-7. Select the single highest-scoring proposal per order UID.
+7. Select the highest-scoring proposal per order UID whose sub-solver has enough remaining collateral.
 
-A winner with a non-positive score is not returned: settling a trade expected to cost more in gas than it earns in surplus is worse than skipping the order. There is no escrow re-check on this path — escrow was validated once, inline at submission.
+Only positive scores are eligible. If a candidate lacks collateral, consider the next ranked candidate for that order. Quote requests do not commit collateral.
 
 **Amount matching is strict, with no clamping.** Fill-or-kill proposals must satisfy the order's limit price using `effectiveBuyAmount` (which is `min(simulationBuyAmount, quoteBuyAmount)`); partially fillable proposals must not exceed the remaining fillable amount. Scoring and clearing prices also use `effectiveBuyAmount`, not the raw `quoteBuyAmount`. BYOS never adapts proposal amounts, because the sub-solver computed a route for specific amounts and changing them would invalidate it. Sub-solvers resubmit through their polling loops when order state moves.
 
@@ -933,14 +933,20 @@ exposure = c_l + (estimatedGas + 30_000) * gasPrice
 When pending penalties are positive, adjusted collateral must also remain at least `MIN_COLLATERAL`. Include eligible abandonment evidence and legacy pending operations before their ledger handoff; do not create a reservation gap. Recorded collection changes the shared balance-cache revision, and candidates validated before collection must be resubmitted.
 
 Equality passes. Count the current candidate once, using its estimated pricing gas plus the buffer.
-Include submitted proposals for the same sub-solver. Other in-memory candidates
-are excluded. Historical submitted proposals with NULL estimatedGas retain their prior raw simulated-gas reserve, without the new buffer. If they have no raw gas estimate, reserve 200,000 gas;
+Include submitted proposals for the same sub-solver and estimated exposure for
+confirmed reverts whose actual penalty has yet to be recorded. Other in-memory
+candidates are excluded. Historical submitted proposals with NULL estimatedGas retain their prior raw simulated-gas reserve, without the new buffer. If they have no raw gas estimate, reserve 200,000 gas;
 if it has no price, reserve the absolute cap. Negative buffer credits offset
 shortfalls but cannot cover gas or penalties.
 
-Admission has no per-sub-solver lock. Concurrent validations can accept more
-exposure than escrow can cover. BYOS accepts this shortfall risk. Gate 2 runs
-after simulation, so a rejection still consumes simulation work.
+Validation stays concurrent. Accepted candidates can represent more exposure than
+escrow can cover. Before returning an auction bid, `/solve` checks available
+collateral and writes the submitted proposal in one Postgres transaction under
+a per-sub-solver advisory lock shared by all replicas. Use the cached effective
+balance for the current collection revision and the auction's cap and gas price
+for the new bid. Submitted bids are counted using their stored cap and auction
+gas price when present. If the transaction fails, skip that order. A bid is
+eligible for the response only after its insert commits.
 
 Store each solution's cap with its auction attribution before returning the bid.
 Revert and non-settlement charges use this frozen cap. Later prices and auctions
