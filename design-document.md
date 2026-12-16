@@ -406,7 +406,18 @@ If `gasUsed > gasLimit`, execution reverts with `Trampoline_GasLimitExceeded(gas
 
 **This is a post-execution check, not a gas cap.** A route can spend more than its budget before the check, and an out-of-gas error can occur first. Gas spent before a revert is still charged. A per-call cap or a separate capped executor would add overhead to every execution. The driver already simulates the full settlement and submits it with an explicit transaction gas limit; verify that limit in the deployed driver configuration.
 
-**Choosing the budget.** Simulate with a high provisional limit, read `gasUsed` from the Trampoline's `Executed` log, and re-sign with `ceil(gasUsed * 110 / 100)`. Do not use full-settlement `call.gasUsed`. Simple clients can sign a fixed 1,000,000. The service still uses simulated full-settlement gas for scoring, gas cuts, and collateral, and receipt gas for actual costs.
+**Choosing the budget.** Simulate with a high provisional limit, read `gasUsed` from the Trampoline's `Executed` log, and re-sign with `ceil(gasUsed * 110 / 100)`. Do not use full-settlement `call.gasUsed`. Simple clients can sign a fixed 1,000,000. The service prices the signed execution allowance using:
+
+```
+estimatedGas = simulatedTransactionGas + (gasLimit - simulatedExecuteGas)
+pricedGas = estimatedGas + 30_000
+```
+
+`simulatedTransactionGas` is the raw full-transaction RPC result; `simulatedExecuteGas` is the authenticated `Executed.gasUsed` from that simulation. Require exactly one event from the expected Trampoline matching the order UID hash and signed floor/ceiling, with `0 < simulatedExecuteGas <= gasLimit`. The added headroom is nonnegative. Preserve expected refunds already reflected in the RPC result; `simulatedTransactionGas - simulatedExecuteGas` is an accounting residual and can be negative, not a literal gross measurement of outside-body gas. Refunds and outside-body costs may change at execution, so this remains an estimate.
+
+Store raw simulation gas separately from `estimatedGas` in both live proposals and permanent history. Scoring, gas cuts, profitability and new-proposal collateral exposure use `pricedGas`, multiplied by the applicable auction gas price. Historical rows retain NULL estimates and their original financial terms. There is no extra service-level maximum beyond the positive uint256 signed budget: larger allowances worsen competitiveness and may fail profitability or user fill constraints. No rebate of unused priced allowance or extra successful-settlement gas debit is made; receipt gas continues to determine actual reverted-settlement debits.
+
+The driver independently simulates and caps the settlement transaction. Its optional solution `gas` remains raw simulated transaction gas plus 30,000 for quote consumers; it does not set transaction execution headroom. Pricing a large signed allowance does not guarantee the driver will provide that much transaction gas. Failed execution can spend above the signed allowance before the contract reverts; admission is not a guarantee of worst-case revert collateral coverage.
 
 **Migration.** The new type hash and the new `Executed` layout need a new contract generation and new signatures. Decode historical four-field events with the legacy ABI. Keep historical proposals without a `gasLimit`; do not backfill one.
 
@@ -763,7 +774,7 @@ Each proposal and solution contains one order from one sub-solver. `/solve` sele
 `score = surplus - gas`, in native-token units. Gas profitability is mandatory at validation and selection. `USE_GAS_PROFITABILITY=false` is no longer supported.
 
 - **Surplus** is the improvement beyond the order's limit price — extra buy tokens on a sell order, sell tokens kept back on a buy order — converted at the auction's reference price.
-- **Gas** is the simulated gas (`call.gasUsed` from `eth_simulateV1`) plus a 30k buffer, cached on the proposal, times the auction's effective gas price. The buffer is small because the full-settle estimate already covers intrinsic gas and the whole settlement path, so it only absorbs warm and cold storage differences and driver batching variance.
+- **Gas** is `estimatedGas + 30_000`, times the auction's effective gas price. `estimatedGas` replaces the simulated execute-body gas with the signed execution allowance while retaining the raw transaction simulation and its expected refunds. See [signed execution gas budget](#signed-execution-gas-budget). The separate 30k buffer covers outside-body variance and driver encoding differences.
 
 **There is no fee term.** CoW's score is surplus plus protocol fees and nothing else; gas never appears as a subtraction there. It reaches the score only because a solver declares gas as its own fee, which lowers what the user receives, which lowers surplus. The protocol fee then cancels out of any ranking — it is carved out of surplus and added straight back — so `score = route surplus − our own cut`. Once the cut equals the gas cost ([`#gas`](#gas)), `surplus − gas` is the score the autopilot will compute for the bid.
 
@@ -813,7 +824,7 @@ The driver's `SolutionMerging` is set to **`Forbidden`**, because the driver mer
 | `trades[0].executed_amount` | sell order: `order.sellAmount - fee`. Buy order: `order.buyAmount` |
 | `interactions` | the two custom entries above, not internalized |
 | `pre_interactions`, `post_interactions`, `wrappers` | empty; the driver appends the order's own hooks |
-| `gas` | simulated gas plus the 30k buffer — the same number the cut is priced from |
+| `gas` | raw simulated transaction gas plus the 30k buffer; separate from the signed-allowance gas cut |
 | `flashloans` | omitted; the driver copies hints for fulfilled orders into the final transaction |
 
 The fee field is never absent because **every real order is limit class**: order validation assigns `Limit` when the signed `feeAmount` is zero, and every order has signed zero since the 2023 fee-model change. A fulfillment accepts a static fee only for market-class orders, so a missing fee is rejected on every order BYOS bids — and DTO conversion collects into a result, so one invalid trade discards *every* solution in the response. Quote requests invert this, since the driver's synthetic quote order is market class; that path is unreachable today but is a trap for anyone adding quoting deliberately.
@@ -838,7 +849,7 @@ Declaring and routing less are separable, and only the first is available: the s
 
 **The limit check belongs to BYOS, because the price does.** A proposal is skipped when the cut would drop the user below what they signed for. This check needs no fee policies, and it can reject a proposal the score accepts: the score converts surplus at the auction's price while the limit is enforced on the route's own amounts, so a stale price makes the two disagree.
 
-**The cut is not padded.** A larger cut lowers BYOS's score, which lowers CIP-85 consistency rewards; those come from a shared bucket allocated by closeness to the winner, so BYOS does not recapture what it adds to that bucket. Revenue margin above gas recovery is deliberately left open. BYOS retains 100% of CoW rewards earned under its bonded solver address; pass-through to sub-solvers is out of scope for v1.
+**The cut prices the signed allowance plus the 30k buffer.** Unused allowance is not rebated; extra discretionary revenue padding is not added. A larger cut lowers BYOS's score, which lowers CIP-85 consistency rewards; those come from a shared bucket allocated by closeness to the winner, so BYOS does not recapture what it adds to that bucket. Revenue margin above gas recovery is deliberately left open. BYOS retains 100% of CoW rewards earned under its bonded solver address; pass-through to sub-solvers is out of scope for v1.
 
 The cut recovers gas **approximately, not exactly**. It is sized from the auction's native price, while the weekly payout converts at an average observed over roughly an hour around the trade. Padding to cover the gap costs more in consistency rewards than it recovers, so the gap is accepted and monitored through CoW's per-solver dashboard of gas paid against gas collected.
 
@@ -877,7 +888,7 @@ Track A and Track B penalties for the same settlement **stack**. There is no cre
 
 `c_l` follows the deployment policy below and is frozen with auction attribution, rather than recomputed at debit time.
 
-**Minimum escrow balance** is a flat floor; the separate cumulative collateral gate covers simulated gas and penalty exposure as described below.
+**Minimum escrow balance** is a flat floor; the separate cumulative collateral gate covers estimated pricing gas and penalty exposure as described below.
 
 **On shortfall**, BYOS can recover the event's `shortfall` from [recipients of transferred collateral](#collateral-transfers). BYOS covers the rest. A confirmed partial collection completes the chargeable event; BYOS does not charge the shortfall again after a top-up. A sub-solver with zero collateral is ineligible. There is no permanent ban or debt tracking.
 
@@ -904,12 +915,12 @@ runs after simulation and requires:
 ```
 currentExposure + sum(submitted sibling exposures)
     <= effectiveBalance - max(outstandingBufferBalance, 0)
-exposure = c_l + simulatedGas * gasPrice
+exposure = c_l + (estimatedGas + 30_000) * gasPrice
 ```
 
-Equality passes. Count the current candidate once, using its simulated gas.
+Equality passes. Count the current candidate once, using its estimated pricing gas plus the buffer.
 Include submitted proposals for the same sub-solver. Other in-memory candidates
-are excluded. If a submitted proposal has no gas estimate, reserve 200,000 gas;
+are excluded. Historical submitted proposals with NULL estimatedGas retain their prior raw simulated-gas reserve, without the new buffer. If they have no raw gas estimate, reserve 200,000 gas;
 if it has no price, reserve the absolute cap. Negative buffer credits offset
 shortfalls but cannot cover gas or penalties.
 
