@@ -226,7 +226,7 @@ These cover all remaining tokens, including trade tokens, working capital, inter
 
 ### How BYOS interacts with Trampoline
 
-- **At simulation**: builds a full `settle()` call via `eth_estimateGas` that includes `trampoline.execute(...)`. Uses state overrides for `AnyoneAuthenticator` and `SUBMITTER_ROLE`.
+- **At simulation**: simulates a full settlement that includes `trampoline.execute(...)`. Reads delivery and execute gas from the expected Trampoline’s `Executed` event.
 - **At settlement**: the driver's encoded calldata includes two interactions — `sellToken.transfer(trampoline, sellAmount)` followed by `trampoline.execute(proposal, route, ...)`. The Trampoline address is computed from the sub-solver address via CREATE2, never stored.
 - **At post-settlement accounting**: reads the `Executed` event from the settlement transaction receipt. When `minBuyAmount < quoteBuyAmount`, the `delta` and `ceiling` fields determine whether the sub-solver's escrow is debited or credited ([`#post-settlement-buffer-accounting`](design-document#post-settlement-buffer-accounting)).
 - **Never directly writes to Trampoline state.** BYOS execution writes happen within `execute` during settlement; sub-solvers can independently invalidate nonces through `cancelNonces`.

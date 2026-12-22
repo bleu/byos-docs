@@ -36,6 +36,8 @@ Use the Subsolvers page to identify a sub-solver with an abnormal revert rate or
 
 The Proposals page shows a paginated list of proposals. You can filter by sub-solver address and by status.
 
+For Tenderly replay, load the saved state block and EVM timestamp. Use the saved block number as the EVM block on Avalanche and add one on other chains. Trace replay context can be approximate. See the [simulation ADR](https://github.com/bleu/byos-service-ts/blob/main/docs/adr/0012-simulation.md).
+
 Archived proposals rejected before settlement simulation have `interactions: []` and `simulationFailureParams: null`. Invalid signatures produce no archive row.
 
 Current persisted statuses: `submitted`, `rejected`, `simFailed`, `settled`, `settleFailed`, `cancelled`, `lost`. Validated `candidate` proposals are held in service memory until selection and are not listed in this database-backed dashboard. Historical rows may also contain legacy `active`, `executing`, `expired`, or `penalized` values. Current escrow debits populate `penaltyTxHash` without changing the outcome status.

@@ -681,7 +681,7 @@ General Atomic Bundles (`wrappers` with `wrappedSettle`) are unsupported. Reject
 orders with any wrapper as `UnsupportedOrder`, including optional wrappers, and
 exclude them from selection.
 
-Simulate the real order with `eth_simulateV1` (Geth's `blockStateCalls` API). Ordinary orders call `GPv2Settlement.settle()` directly. Flash loan orders wrap that call through the router described above.
+Simulate the real order with `eth_simulateV1`. If the RPC does not support it or returns a qualifying provider error, use `debug_traceCall` with `callTracer` and logs. Ordinary orders call `GPv2Settlement.settle()` directly. Flash loan orders wrap that call through the router described above. Use the matching `Executed` event from the expected Trampoline. For traces, use only logs from successful call paths. See the [simulation ADR](https://github.com/bleu/byos-service-ts/blob/main/docs/adr/0012-simulation.md).
 
 ```
 eth_simulateV1 blockStateCalls[0]:

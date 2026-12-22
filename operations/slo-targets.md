@@ -23,7 +23,7 @@ The asynchronous pipeline that runs *after* `POST /proposals` has already answer
 | EIP-712 signature recovery and validation | 10-20ms |
 | Escrow balance check (cached, or RPC) | 50-100ms |
 | Interactions hash verification | ~5ms |
-| Simulation (`eth_estimateGas` over RPC) | ~500ms |
+| Settlement simulation over RPC | ~500ms |
 | Scoring and the row insert | ~10ms |
 | **Total expected** | **600-650ms** |
 
