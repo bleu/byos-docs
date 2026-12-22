@@ -13,7 +13,7 @@ The service binds two ports on one process, with opposite trust boundaries:
 | **Public** | 9585 | `/proposals` (POST), `/proposal/:id` (GET, DELETE), `/proposals/by-sub-solver` (GET), `/proposals/:orderUid` (GET), `/buffer-balance` (GET) | Internet-reachable |
 | **Internal** | 9586 | `/solve`, `/notify` | Firewalled, driver-only |
 
-They never share a socket. A `/solve` response contains the full standing proposal book for an auction — amounts, routes, and signatures, all MEV-relevant — so it must not be reachable from the public internet. An optional bearer token on `/solve` provides defense in depth.
+They never share a socket. A `/solve` response contains the full standing proposal book for an auction — amounts, routes, and signatures, all MEV-relevant — so it must not be reachable from the public internet. Production mode requires `SOLVE_BEARER_TOKEN` on both `/solve` and `/notify`. See [deployment](operations/deployment#runtime-configuration).
 
 ## Request flow
 

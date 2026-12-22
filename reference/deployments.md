@@ -1,6 +1,6 @@
 # Staging deployments
 
-Use these endpoints and contracts for staging competition. Both deployments use mainnet chains.
+Use these endpoints and contracts for staging competition. These deployments use mainnet chains. The current service release requires both slippage settings to be zero. Confirm the active Escrow and factory with the operator before you deposit collateral.
 
 ## BNB Chain (staging)
 
@@ -14,8 +14,6 @@ Use these endpoints and contracts for staging competition. Both deployments use 
 | Trampoline Factory address | `0x934b5d82f45F154936E3f9e0aBc803d2fa4ad49c` |
 | Max `validUntil` | 5 minutes ahead |
 | Min collateral | 0.0001 BNB |
-| `MAX_PROPOSAL_SLIPPAGE_BPS` | 10 bps |
-| `MAX_PROPOSAL_SLIPPAGE_NATIVE` | 1 BNB |
 
 ## Avalanche C-Chain (staging)
 
@@ -29,5 +27,3 @@ Use these endpoints and contracts for staging competition. Both deployments use 
 | Trampoline Factory address | `0xca4626FbdA6236F670d3167b98eeFa5C4e7fb1b6` |
 | Max `validUntil` | 5 minutes ahead |
 | Min collateral | 0.05 AVAX |
-| `MAX_PROPOSAL_SLIPPAGE_BPS` | 10 bps |
-| `MAX_PROPOSAL_SLIPPAGE_NATIVE` | 1 AVAX |
