@@ -515,7 +515,7 @@ The reject-early pipeline, all on the request path:
 
 Stage 1 sits at the edge because a request rejected there costs no socket, no `ecrecover`, and no connection-pool slot. That depends on the origin being unreachable except through the CDN; otherwise the forwarded client-IP header is attacker-controlled and anything keyed on it is poisoned. The in-app backstop defends against that misconfiguration, not against an attacker who beat the edge.
 
-**Two listeners, one process.** A public port serves `/proposals`; a firewalled internal port serves `/solve` and `/notify`. They never share a socket, because their trust boundaries are opposite: the proposal API must be internet-reachable, while a `/solve` response is the full standing proposal book for an auction — amounts, routes, and signatures, all MEV-relevant. Origin is enforced by network topology rather than path obscurity; an optional bearer token on `/solve` is defense in depth, not a replacement. The split also prevents public traffic from starving the latency-critical path.
+**Two listeners, one process.** A public port serves `/proposals`; a firewalled internal port serves `/solve` and `/notify`. They never share a socket, because their trust boundaries are opposite: the proposal API must be internet-reachable, while a `/solve` response is the full standing proposal book for an auction — amounts, routes, and signatures, all MEV-relevant. Restrict the internal listener to the driver. Production mode also requires bearer authentication on both endpoints.  The split also prevents public traffic from starving the latency-critical path.
 
 **Persistence is Postgres, with a live table and a permanent log.** The `proposals` table holds only submitted proposals awaiting outcome — rows are deleted on terminal state. The permanent `proposals_log` records submitted proposals through a database trigger and rejected or unselected proposals through direct writes. Late outcomes can update log rows. The append-only `audit_events` table holds what *happened*, written behind an unbounded channel by a separate task, and is the dispute evidence for Track B claims that arrive up to three months later. Emission is in the store by construction, so a new mutation path cannot forget to leave evidence. The service refuses to start without a reachable database and applied migrations, retries forever during a runtime outage, and drains the queue on shutdown. There is no deletion path for the audit log.
 
@@ -681,7 +681,7 @@ General Atomic Bundles (`wrappers` with `wrappedSettle`) are unsupported. Reject
 orders with any wrapper as `UnsupportedOrder`, including optional wrappers, and
 exclude them from selection.
 
-Simulate the real order with `eth_simulateV1` (Geth's `blockStateCalls` API). Ordinary orders call `GPv2Settlement.settle()` directly. Flash loan orders wrap that call through the router described above.
+Simulate the real order with `eth_simulateV1`. If the RPC does not support it or returns a qualifying provider error, use `debug_traceCall` with `callTracer` and logs. Ordinary orders call `GPv2Settlement.settle()` directly. Flash loan orders wrap that call through the router described above. Use the matching `Executed` event from the expected Trampoline. For traces, use only logs from successful call paths. See the [simulation ADR](https://github.com/bleu/byos-service-ts/blob/main/docs/adr/0012-simulation.md).
 
 ```
 eth_simulateV1 blockStateCalls[0]:

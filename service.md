@@ -13,7 +13,7 @@ The service binds two ports on one process, with opposite trust boundaries:
 | **Public** | 9585 | `/proposals` (POST), `/proposal/:id` (GET, DELETE), `/proposals/by-sub-solver` (GET), `/proposals/:orderUid` (GET), `/buffer-balance` (GET) | Internet-reachable |
 | **Internal** | 9586 | `/solve`, `/notify` | Firewalled, driver-only |
 
-They never share a socket. A `/solve` response contains the full standing proposal book for an auction — amounts, routes, and signatures, all MEV-relevant — so it must not be reachable from the public internet. An optional bearer token on `/solve` provides defense in depth.
+They never share a socket. A `/solve` response contains the full standing proposal book for an auction — amounts, routes, and signatures, all MEV-relevant — so it must not be reachable from the public internet. Production mode requires `SOLVE_BEARER_TOKEN` on both `/solve` and `/notify`. See [deployment](operations/deployment#runtime-configuration).
 
 ## Request flow
 
@@ -30,6 +30,8 @@ flowchart LR
 ```
 
 `POST /proposals` checks the signature, expiry, escrow, order envelope, and simulation before returning. The envelope rejects same-asset orders with `NoSameAssetOrders`. A `200` means the proposal is a candidate. A `400` means it failed validation or the auction is unavailable. Candidates remain in memory until selection; a restart loses them.
+
+The public listener validates client IPs and normalizes IPv6 for rate limiting. Restrict origin access to the trusted proxy that sets `CF-Connecting-IP`. The service falls back to the connection address if the header is absent or invalid.
 
 Both proposal slippage limits default to zero and must remain zero in v1; nonzero configuration stops startup. Observe delivery even when signed minimum and quote are equal.
 

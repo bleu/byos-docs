@@ -195,6 +195,7 @@ To cancel on-chain, call `cancelNonces` on your Trampoline from your sub-solver 
 | `400 NoActiveAuction` | None | No `/solve` has arrived yet. BYOS just started or is between auctions. Wait for the next auction and resubmit. |
 | `400 UnknownOrder` | None | The order UID is not in the current auction. The order may not have reached BYOS yet. Wait for the next auction. |
 | Simulation reverted | None (one rate-limit slot used) | The proposal is dropped on the first revert. There are no retries. Resubmit if the route is still valid. |
+| `413 PayloadTooLarge` | None | Reduce the JSON body size. |
 | `429` rate limited | None | You are over your budget. Wait out `Retry-After`. Deposit more escrow for a larger budget. |
 | `503` service unavailable | None | A BYOS dependency is down. Wait out `Retry-After` and retry; nothing was lost. |
 | `403` insufficient escrow | None | Your cached balance is below the minimum collateral. Deposit more. Submission only — reads and cancellations keep working. |
@@ -203,9 +204,11 @@ To cancel on-chain, call `cancelNonces` on your Trampoline from your sub-solver 
 | `AuctionClosed` | None | The auction ended without selecting this candidate. Resubmit for the next auction. |
 | `SolverOutbid` | None | The submitted proposal was lost to an external solver (on-chain Trade event found). Resubmit or move to the next order. |
 | `Lost/UnknownOutput` | None (provisional) | The outcome worker found no driver outcome within the window and no on-chain trade. May be corrected by a late driver notification. |
-| Settlement reverted on-chain | [Track A](../design-document#track-a) debit | BYOS debits your escrow immediately. You have a 72-hour dispute window. |
+| Settlement reverted on-chain | [Track A](../design-document#track-a) debit | BYOS records a penalty for collection. You have a 72-hour dispute window. |
 | Settlement started, then abandoned | Frozen `c_l` + 25,000 gas at the auction gas price, once | Debit requires matching driver start and abandonment evidence. You have a 72-hour dispute window. |
 <!-- | CoW raised an EBBO or fairness claim | [Track B](../design-document#track-b) passthrough | BYOS freezes your balance and sends you the certificate and evidence. | -->
+
+Default submission limits are 256 KiB per JSON body, 32 interactions, 16 KiB of calldata per interaction, 64 KiB of calldata in total, and 78 digits per uint256 decimal string. Oversized bodies return `413`. Other field limits return `400`.
 
 ### Rate limits: `429` and `503`
 
