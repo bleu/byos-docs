@@ -19,9 +19,9 @@ Contracts deployed and verified on-chain; service-side config still has open dec
 | Submitter | `0xbcc76Dc188cF4FF188D0B9de679EBBB8EB855f1b` (mainnet-specific; **not yet bonded with CoW — cannot settle until it is**) |
 | `transferCooldownPeriod` | 3600s |
 | `cooldownPeriod` | 259200s |
-| Max `validUntil` | TODO — decide, mirroring bnb/avax's 5 minutes |
+| Max `validUntil` | 5 minutes — mirrors bnb/avax; purely a timing margin, not value-denominated, so no chain-specific reason to diverge (mainnet's slower ~12s block time argues against going shorter, if anything). |
 | `MIN_COLLATERAL` | `13200000000000000` wei (0.0132 ETH) — sized to CIP-87's ~$20 USD bound at ETH/USD ≈ $1,521.27 (two independent reads, 2026-12-22). Re-check against spot price before deploying if this sits for a while. |
-| `MAX_PROPOSAL_SLIPPAGE_BPS` / `_NATIVE` | TODO — no chain-specific precedent beyond bnb/avax's 10 bps / 1 native-token; mainnet's native token is worth far more, so the NATIVE bound in particular needs its own number, not a copy-paste of "1 ETH" |
+| `MAX_PROPOSAL_SLIPPAGE_BPS` / `_NATIVE` | `0` / `0` — not a tunable decision: ADR-0019's v1 configuration restriction requires both to be zero at startup (nonzero is a config error). Re-enabling non-zero slippage requires a new collateral exposure review first. |
 | `DEFAULT_GAS_PRICE` | `5000000000` wei (5 gwei) — mainnet base fee was ≈0.067 gwei at decision time (2026-12-22, two independent RPC reads via publicnode.com); set with ~75x headroom over spot as a fallback, not tracking live conditions. |
 
 Still open on the infra side (see `deploy.json` / `docs/deploy.md` for the port-allocation and env-file mechanics): the exact host port block (guessed as `65432/66379/69585/69586/63001` for postgres/redis/byos-public/byos-internal/admin — unverified, run `pnpm check-ports` against the live deploy host once `env/mainnet-staging/` exists there), and `env/mainnet-staging/.env{,.byos,.admin}` themselves, which live only on the deploy host (pulled/pushed via `pnpm pull-secrets`/`push-secrets`) and are not part of this repo.
